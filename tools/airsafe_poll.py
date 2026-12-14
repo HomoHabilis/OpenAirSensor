@@ -117,8 +117,9 @@ class AirSafe:
         print(f"Connecting to {dev.name} ({dev.address})", file=sys.stderr)
         self.client = BleakClient(dev)
         await self.client.connect()
-        # Same order as the vendor app: 103 indications, then 102 notifications; 101 is best effort.
-        for uuid in (CHAR_INDICATE, CHAR_NOTIFY, CHAR_CMD):
+        # Same order as the vendor app: 103 indications, then 102 notifications.
+        # The app never turns on 101's descriptor; doing so can trigger a pairing request the sensor rejects.
+        for uuid in (CHAR_INDICATE, CHAR_NOTIFY):
             try:
                 await self.client.start_notify(uuid, self._on_data)
             except Exception as e:  # noqa: BLE001
