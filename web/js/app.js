@@ -1,0 +1,205 @@
+import { AirSafe } from './ble.js';
+import { SENSORS, band, WARMUP_MS } from './protocol.js';
+import { addReading, allReadings, clearReadings, toCsv } from './store.js';
+import { renderChart } from './chart.js';
+
+const $ = (id) => document.getElementById(id);
+const sensor = new AirSafe();
+let history = [];
+let measuring = null; // AbortController
+let autoTimer = null;
+
+const BAND_TEXT = { good: 'Good', fair: 'Moderate', poor: 'High' };
+const ORDER = ['pm2_5', 'pm10', 'pm1', 'hygro', 'temp', 'co2', 'voc', 'atm', 'co', 'ch4'];
+
+// ---------- UI helpers ----------
+function setStatus(state, name) {
+  const el = $('status');
+  el.dataset.state = state;
+  el.textContent = { connecting: 'Connecting…', connected: name ? `Connected · ${name}` : 'Connected', disconnected: 'Not connected' }[state] ?? state;
+  const on = state === 'connected';
+  $('connect').textContent = on ? 'Reconnect' : 'Connect';
+  for (const id of ['measure', 'auto', 'interval', 'lampSet', 'lampOff', 'lampStatus', 'disconnect']) $(id).disabled = !on || (id === 'measure' && !!measuring);
+  document.querySelectorAll('.cmd').forEach((b) => (b.disabled = !on));
+  if (!on && measuring) measuring.abort();
+}
+
+function log(dir, text) {
+  const el = $('log');
+  const arrow = { tx: '→', rx: '←', info: '·' }[dir] ?? dir;
+  const line = `${new Date().toLocaleTimeString()} ${arrow} ${text}\n`;
+  el.textContent = (el.textContent + line).split('\n').slice(-400).join('\n');
+  el.scrollTop = el.scrollHeight;
+}
+
+function fmt(key, v) {
+  const d = SENSORS[key]?.digits ?? 1;
+  return v.toLocaleString(undefined, { minimumFractionDigits: d, maximumFractionDigits: d });
+}
+
+function renderReadings(rec) {
+  const grid = $('readings');
+  grid.innerHTML = '';
+  if (!rec) return;
+  const keys = [...ORDER.filter((k) => k in rec.values), ...Object.keys(rec.values).filter((k) => !ORDER.includes(k))];
+  for (const key of keys) {
+    const v = rec.values[key];
+    const meta = SENSORS[key] ?? { label: key, unit: '' };
+    const node = $('tile').content.firstElementChild.cloneNode(true);
+    const b = band(key, v);
+    node.dataset.band = b ?? 'none';
+    if (key === 'pm2_5' || key === 'hygro') node.classList.add('key');
+    node.querySelector('.label').textContent = meta.label;
+    node.querySelector('.num').textContent = fmt(key, v);
+    node.querySelector('.unit').textContent = meta.unit;
+    node.querySelector('.band').textContent = b ? BAND_TEXT[b] : '';
+    grid.append(node);
+  }
+  const when = new Date(rec.t);
+  $('lastTime').textContent = `Last reading ${when.toLocaleString()}`;
+  const pm = rec.values.pm2_5;
+  const rh = rec.values.hygro;
+  const parts = [];
+  if (Number.isFinite(pm)) parts.push(`PM2.5 ${fmt('pm2_5', pm)} µg/m³`);
+  if (Number.isFinite(rh)) parts.push(`humidity ${fmt('hygro', rh)} %`);
+  $('headline').textContent = parts.length ? parts.join(' · ') : 'Reading received';
+}
+
+function renderHistory() {
+  const sel = $('chartKey');
+  const keys = [...new Set(history.flatMap((r) => Object.keys(r.values)))].sort((a, b) => (ORDER.indexOf(a) + 99 * (ORDER.indexOf(a) < 0)) - (ORDER.indexOf(b) + 99 * (ORDER.indexOf(b) < 0)));
+  const current = sel.value || 'pm2_5';
+  sel.innerHTML = keys.map((k) => `<option value="${k}">${SENSORS[k]?.label ?? k}</option>`).join('');
+  if (keys.includes(current)) sel.value = current;
+  const key = sel.value;
+  $('historyCount').textContent = history.length ? `${history.length} reading${history.length === 1 ? '' : 's'} stored on this device` : '';
+  renderChart($('chart'), history, key, SENSORS[key]);
+}
+
+// ---------- actions ----------
+async function connect() {
+  try {
+    await sensor.request();
+  } catch (e) {
+    if (e.name !== 'NotFoundError') log('info', `Connect failed: ${e.message}`);
+    setStatus(sensor.connected ? 'connected' : 'disconnected');
+  }
+}
+
+async function measure() {
+  if (measuring) return;
+  measuring = new AbortController();
+  $('measure').disabled = true;
+  $('cancel').hidden = false;
+  $('progress').hidden = false;
+  try {
+    const live = await sensor.measure((left) => {
+      const pct = 100 * (1 - left / WARMUP_MS);
+      $('progressFill').style.width = `${pct}%`;
+      $('progressText').textContent = left > 0 ? `Warming up sensors… ${Math.ceil(left / 1000)} s` : 'Reading…';
+    }, measuring.signal);
+    const rec = { t: Date.now(), deviceTs: live.timestamp, values: live.values };
+    await addReading(rec);
+    history.push(rec);
+    renderReadings(rec);
+    renderHistory();
+  } catch (e) {
+    log('info', `Measurement failed: ${e.message}`);
+    $('progressText').textContent = e.name === 'AbortError' ? 'Cancelled' : `Failed: ${e.message}`;
+    await new Promise((r) => setTimeout(r, 2500));
+  } finally {
+    measuring = null;
+    $('progress').hidden = true;
+    $('cancel').hidden = true;
+    $('measure').disabled = !sensor.connected;
+  }
+}
+
+let wakeLock = null;
+async function setAuto(on) {
+  clearInterval(autoTimer);
+  autoTimer = null;
+  if (on) {
+    const mins = Number($('interval').value);
+    autoTimer = setInterval(async () => {
+      if (!sensor.connected) {
+        try { await sensor.connect(); } catch (e) { log('info', `Reconnect failed: ${e.message}`); return; }
+      }
+      measure();
+    }, mins * 60_000);
+    measure();
+    try { wakeLock = await navigator.wakeLock?.request('screen'); } catch { /* optional */ }
+  } else {
+    wakeLock?.release().catch(() => {});
+    wakeLock = null;
+  }
+}
+
+async function runCmd(name) {
+  try {
+    const r = await sensor.send(name);
+    log('info', `${name}: ${JSON.stringify(r.json)}`);
+  } catch (e) {
+    log('info', `${name} failed: ${e.message}`);
+  }
+}
+
+// ---------- wiring ----------
+function init() {
+  if (!AirSafe.supported) {
+    $('unsupported').hidden = false;
+    $('connect').disabled = true;
+  }
+  sensor.addEventListener('status', (e) => setStatus(e.detail.state, e.detail.name));
+  sensor.addEventListener('log', (e) => log(e.detail.dir, e.detail.text));
+
+  $('connect').onclick = connect;
+  $('disconnect').onclick = () => sensor.disconnect();
+  $('measure').onclick = measure;
+  $('cancel').onclick = () => measuring?.abort();
+  $('auto').onchange = (e) => setAuto(e.target.checked);
+  $('interval').onchange = () => $('auto').checked && setAuto(true);
+  $('chartKey').onchange = renderHistory;
+  document.querySelectorAll('.cmd').forEach((b) => (b.onclick = () => runCmd(b.dataset.cmd)));
+
+  const lamp = () => ['lr', 'lg', 'lb', 'lw'].map((id) => Number($(id).value));
+  $('lampSet').onclick = () => sensor.setLamp(...lamp()).catch((e) => log('info', e.message));
+  $('lampOff').onclick = () => sensor.setLamp(0, 0, 0, 0).catch((e) => log('info', e.message));
+  $('lampStatus').onclick = async () => {
+    try {
+      const r = await sensor.lampStatus();
+      log('info', `lamp: ${JSON.stringify(r.json)}`);
+      const rgbw = String(r.json?.lamp_rgbw ?? '').split('-').map(Number);
+      if (rgbw.length === 4) ['lr', 'lg', 'lb', 'lw'].forEach((id, i) => ($(id).value = rgbw[i]));
+    } catch (e) { log('info', e.message); }
+  };
+
+  $('export').onclick = () => {
+    const keys = [...new Set(history.flatMap((r) => Object.keys(r.values)))];
+    const blob = new Blob([toCsv(history, keys)], { type: 'text/csv' });
+    const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(blob), download: `airsafe-${new Date().toISOString().slice(0, 10)}.csv` });
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  };
+  $('clear').onclick = async () => {
+    if (!history.length) return;
+    if (!window.confirm('Delete all stored readings on this device?')) return;
+    await clearReadings();
+    history = [];
+    renderHistory();
+  };
+  $('copyLog').onclick = () => navigator.clipboard?.writeText($('log').textContent);
+
+  allReadings().then((rows) => {
+    history = rows.sort((a, b) => a.t - b.t);
+    if (history.length) renderReadings(history[history.length - 1]);
+    renderHistory();
+  }).catch((e) => log('info', `History unavailable: ${e.message}`));
+
+  // Reconnect silently to a sensor this browser was already allowed to use.
+  if (AirSafe.supported) sensor.reconnectKnown().catch((e) => log('info', `Auto-reconnect skipped: ${e.message}`));
+
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+}
+
+init();

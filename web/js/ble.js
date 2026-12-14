@@ -1,0 +1,197 @@
+// Web Bluetooth client for the AirSafe sensor.
+import {
+  SERVICE_UUID, CHAR_CMD, CHAR_NOTIFY, CHAR_INDICATE, NAME_PREFIX,
+  buildFrame, chunk, parseFrame, isRejection, FrameAssembler, parseLive, WARMUP_MS,
+} from './protocol.js';
+
+const REPLY_TIMEOUT_MS = 10_000;
+const PLAIN_KEY = 'airsafe.plain';
+
+export class AirSafe extends EventTarget {
+  constructor() {
+    super();
+    this.device = null;
+    this.server = null;
+    this.cmd = null;
+    this.assembler = new FrameAssembler();
+    this.pending = null; // {resolve, reject, timer}
+    this.queue = Promise.resolve();
+    // Remember whether this device wants plain text, so we skip the failed first try next time.
+    this.encrypted = localStorage.getItem(PLAIN_KEY) !== '1';
+    this.onData = this.onData.bind(this);
+    this.onDisconnect = this.onDisconnect.bind(this);
+  }
+
+  static get supported() {
+    return typeof navigator !== 'undefined' && !!navigator.bluetooth;
+  }
+
+  log(dir, text) {
+    this.dispatchEvent(new CustomEvent('log', { detail: { dir, text, at: new Date() } }));
+  }
+
+  status(state, extra = {}) {
+    this.dispatchEvent(new CustomEvent('status', { detail: { state, ...extra } }));
+  }
+
+  get connected() {
+    return !!this.server?.connected;
+  }
+
+  /** Ask the user to pick the sensor (needs a user gesture). */
+  async request() {
+    const device = await navigator.bluetooth.requestDevice({
+      filters: [{ namePrefix: NAME_PREFIX }, { services: [SERVICE_UUID] }],
+      optionalServices: [SERVICE_UUID],
+    });
+    return this.attach(device);
+  }
+
+  /** Reconnect to a sensor picked earlier, without the chooser (Chrome with getDevices). */
+  async reconnectKnown() {
+    if (!navigator.bluetooth.getDevices) return false;
+    const devices = await navigator.bluetooth.getDevices();
+    const device = devices.find((d) => d.name?.startsWith(NAME_PREFIX)) ?? devices[0];
+    if (!device) return false;
+    await this.attach(device);
+    return true;
+  }
+
+  async attach(device) {
+    if (this.device && this.device !== device) this.device.removeEventListener('gattserverdisconnected', this.onDisconnect);
+    this.device = device;
+    device.addEventListener('gattserverdisconnected', this.onDisconnect);
+    await this.connect();
+    return device;
+  }
+
+  async connect() {
+    if (!this.device) throw new Error('No sensor chosen yet');
+    this.status('connecting', { name: this.device.name });
+    this.log('info', `Connecting to ${this.device.name ?? this.device.id}`);
+    this.server = await this.device.gatt.connect();
+    const service = await this.server.getPrimaryService(SERVICE_UUID);
+    const [cmd, notify, indicate] = await Promise.all([
+      service.getCharacteristic(CHAR_CMD),
+      service.getCharacteristic(CHAR_NOTIFY),
+      service.getCharacteristic(CHAR_INDICATE),
+    ]);
+    this.cmd = cmd;
+    // Same order as the vendor app: 103 indications, then 102 notifications. 101 is best effort.
+    for (const c of [indicate, notify, cmd]) {
+      try {
+        c.addEventListener('characteristicvaluechanged', this.onData);
+        await c.startNotifications();
+      } catch (e) {
+        this.log('info', `Could not subscribe to ${c.uuid.slice(-3)}: ${e.message}`);
+      }
+    }
+    this.assembler.reset();
+    this.status('connected', { name: this.device.name });
+    this.log('info', 'Connected');
+  }
+
+  disconnect() {
+    if (this.device?.gatt?.connected) this.device.gatt.disconnect();
+  }
+
+  onDisconnect() {
+    this.server = null;
+    this.cmd = null;
+    if (this.pending) {
+      this.pending.reject(new Error('Sensor disconnected'));
+      this.pending = null;
+    }
+    this.status('disconnected');
+    this.log('info', 'Disconnected');
+  }
+
+  onData(event) {
+    const v = event.target.value;
+    const bytes = new Uint8Array(v.buffer, v.byteOffset, v.byteLength);
+    const frame = this.assembler.push(bytes);
+    if (!frame) return;
+    this.log('rx', isRejection(frame) || !this.encrypted ? frame : parseFrame(frame, true).text + '  [xor]');
+    if (this.pending) {
+      const { resolve, timer } = this.pending;
+      clearTimeout(timer);
+      this.pending = null;
+      resolve(frame);
+    }
+  }
+
+  async writeFrame(frame, readable) {
+    this.log('tx', readable);
+    for (const part of chunk(frame)) {
+      await this.cmd.writeValueWithResponse(part);
+    }
+  }
+
+  waitReply() {
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pending = null;
+        reject(new Error('No reply from sensor'));
+      }, REPLY_TIMEOUT_MS);
+      this.pending = { resolve, reject, timer };
+    });
+  }
+
+  /** Send one command and resolve with its parsed reply. Commands are serialised. */
+  send(command, body = null) {
+    const run = async () => {
+      if (!this.connected) await this.connect();
+      const attempt = async (encrypted) => {
+        this.assembler.reset();
+        const reply = this.waitReply();
+        await this.writeFrame(buildFrame(command, body, encrypted), buildFrame(command, body, false) + (encrypted ? '  [xor]' : ''));
+        return reply;
+      };
+      let raw = await attempt(this.encrypted);
+      if (isRejection(raw)) {
+        if (!this.encrypted) throw new Error(`Sensor rejected ${command}`);
+        this.log('info', 'Sensor wants plain text; switching');
+        this.encrypted = false;
+        localStorage.setItem(PLAIN_KEY, '1');
+        raw = await attempt(false);
+        if (isRejection(raw)) throw new Error(`Sensor rejected ${command}`);
+      }
+      return parseFrame(raw, this.encrypted);
+    };
+    const p = this.queue.then(run, run);
+    this.queue = p.catch(() => {});
+    return p;
+  }
+
+  getConfig() { return this.send('get_config'); }
+  getWifi() { return this.send('get_wifi'); }
+  lampStatus() { return this.send('status_lamp'); }
+  setLamp(r, g, b, w) { return this.send('set_lamp', { lamp: `${r}-${g}-${b}-${w}` }); }
+  setLive(on) { return this.send('set_live', { live: !!on }); }
+  getLive() { return this.send('get_live'); }
+
+  /**
+   * Spot measurement, as in the vendor app: live mode on, wait for the sensors, read, live mode off.
+   * @param {(msLeft:number)=>void} onTick progress callback
+   * @param {AbortSignal} [signal]
+   */
+  async measure(onTick = () => {}, signal) {
+    const on = await this.setLive(true);
+    if (on.json?.code && on.json.code !== 'Ok') this.log('info', `set_live replied ${on.json.code}`);
+    const end = Date.now() + WARMUP_MS;
+    try {
+      while (Date.now() < end) {
+        if (signal?.aborted) throw new DOMException('Measurement cancelled', 'AbortError');
+        onTick(end - Date.now());
+        await new Promise((r) => setTimeout(r, 500));
+      }
+      onTick(0);
+      const reply = await this.getLive();
+      const live = parseLive(reply.json);
+      if (!live || !Object.keys(live.values).length) throw new Error('Sensor sent no readings; try again');
+      return live;
+    } finally {
+      this.setLive(false).catch((e) => this.log('info', `set_live false failed: ${e.message}`));
+    }
+  }
+}

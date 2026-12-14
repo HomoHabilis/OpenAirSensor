@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>OpenAirSensor</title>
+  <meta name="description" content="Read an AirSafe air sensor over Bluetooth, with no cloud.">
+  <meta name="theme-color" content="#f26b1d">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icons/icon-192.png">
+  <link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+  <header class="bar">
+    <div class="brand">
+      <img src="icons/icon.svg" alt="" width="28" height="28">
+      <h1>OpenAirSensor</h1>
+    </div>
+    <div class="conn">
+      <span id="status" class="pill" data-state="disconnected">Not connected</span>
+      <button id="connect" class="btn">Connect</button>
+    </div>
+  </header>
+
+  <main>
+    <p id="unsupported" class="notice" hidden>
+      This browser has no Web Bluetooth. Open this page in Chrome or Edge on Android, macOS, Windows or ChromeOS.
+      On iPhone it does not work in Safari or Chrome; a Web Bluetooth browser such as Bluefy is needed.
+    </p>
+
+    <section class="hero">
+      <div>
+        <p class="eyebrow" id="lastTime">No reading yet</p>
+        <h2 id="headline">Connect your AirSafe, then take a reading</h2>
+      </div>
+      <div class="actions">
+        <button id="measure" class="btn primary" disabled>Measure now</button>
+        <button id="cancel" class="btn ghost" hidden>Cancel</button>
+      </div>
+      <div id="progress" class="progress" hidden>
+        <div class="track"><div id="progressFill" class="fill"></div></div>
+        <p id="progressText">Warming up sensors…</p>
+      </div>
+      <label class="auto">
+        <input type="checkbox" id="auto" disabled>
+        Repeat every
+        <select id="interval" disabled>
+          <option value="5">5 min</option>
+          <option value="10" selected>10 min</option>
+          <option value="15">15 min</option>
+          <option value="30">30 min</option>
+          <option value="60">60 min</option>
+        </select>
+        while this page is open
+      </label>
+    </section>
+
+    <section id="readings" class="grid"></section>
+
+    <section class="card">
+      <div class="card-head">
+        <h3>History</h3>
+        <div class="row">
+          <select id="chartKey"></select>
+          <button id="export" class="btn small">Export CSV</button>
+          <button id="clear" class="btn small ghost">Clear</button>
+        </div>
+      </div>
+      <div id="chart" class="chart"><p class="muted">Readings you take appear here.</p></div>
+      <p id="historyCount" class="muted small"></p>
+    </section>
+
+    <details class="card">
+      <summary><h3>Lamp</h3></summary>
+      <div class="lamp">
+        <label>Red <input type="range" id="lr" min="0" max="255" value="0"></label>
+        <label>Green <input type="range" id="lg" min="0" max="255" value="0"></label>
+        <label>Blue <input type="range" id="lb" min="0" max="255" value="0"></label>
+        <label>White <input type="range" id="lw" min="0" max="255" value="0"></label>
+        <div class="row">
+          <button id="lampSet" class="btn small" disabled>Set colour</button>
+          <button id="lampOff" class="btn small ghost" disabled>Lamp off</button>
+          <button id="lampStatus" class="btn small ghost" disabled>Read status</button>
+        </div>
+      </div>
+    </details>
+
+    <details class="card">
+      <summary><h3>Device and debug</h3></summary>
+      <div class="row wrap">
+        <button data-cmd="get_config" class="btn small ghost cmd" disabled>get_config</button>
+        <button data-cmd="get_wifi" class="btn small ghost cmd" disabled>get_wifi</button>
+        <button data-cmd="get_live" class="btn small ghost cmd" disabled>get_live</button>
+        <button id="disconnect" class="btn small ghost" disabled>Disconnect</button>
+        <button id="copyLog" class="btn small ghost">Copy log</button>
+      </div>
+      <p class="muted small">Every frame sent (→) and received (←) is logged below, decrypted where needed. Copy the log if something misbehaves.</p>
+      <pre id="log" class="log"></pre>
+    </details>
+
+    <p class="muted small foot">
+      Bands: PM from WHO 2021 daily guidelines, humidity 35–50 % for dust-mite control, gases from the vendor app's alarm levels.
+      This page is not a certified CO or gas alarm.
+    </p>
+  </main>
+
+  <template id="tile">
+    <article class="tile">
+      <p class="label"></p>
+      <p class="value"><span class="num"></span> <span class="unit"></span></p>
+      <p class="band"></p>
+    </article>
+  </template>
+
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,252 @@
+#!/usr/bin/env python3
+"""Read an AirSafe air sensor over Bluetooth LE, with no cloud.
+
+Setup (macOS, Linux or Windows):
+    python3 -m venv .venv && . .venv/bin/activate
+    pip install bleak
+
+Usage:
+    python tools/airsafe_poll.py scan                 # list nearby AirSafe sensors
+    python tools/airsafe_poll.py info                 # connect, print config and lamp status
+    python tools/airsafe_poll.py measure              # one spot reading (about 60 s)
+    python tools/airsafe_poll.py poll --every 10 --csv readings.csv   # a reading every 10 minutes
+
+On macOS the first run asks for Bluetooth permission for your terminal app.
+macOS hides BLE MAC addresses, so the script finds the sensor by name (ARYA_...).
+Use --name ARYA_XXXXXXXXXXXX to pick one sensor when several are in range.
+Add -v to print every frame sent and received.
+"""
+from __future__ import annotations
+
+import argparse
+import asyncio
+import csv
+import json
+import os
+import sys
+from datetime import datetime, timezone
+
+SERVICE_UUID = "65333333-a115-11e2-9e9a-0800200ca100"
+CHAR_CMD = "65333333-a115-11e2-9e9a-0800200ca101"
+CHAR_NOTIFY = "65333333-a115-11e2-9e9a-0800200ca102"
+CHAR_INDICATE = "65333333-a115-11e2-9e9a-0800200ca103"
+NAME_PREFIX = "ARYA_"
+XOR_KEY = "eLbOXcs2FKgb4caQ"
+CHUNK = 20
+WARMUP_S = 60
+REPLY_TIMEOUT_S = 10
+REJECTIONS = (
+    'STX||00040|{"status":false,"code":"Invalid Packet"}|XTS',
+    'STX||00041|{"status":false,"code":"Invalid Command"}|XTS',
+)
+SENSORS = {  # key: (label, unit)
+    "pm1": ("PM1", "µg/m³"), "pm2_5": ("PM2.5", "µg/m³"), "pm10": ("PM10", "µg/m³"),
+    "hygro": ("Humidity", "%"), "temp": ("Temperature", "°C"), "atm": ("Pressure", "hPa"),
+    "co2": ("CO2", "ppm"), "voc": ("VOC", "ppb"), "co": ("CO", "ppm"), "ch4": ("Methane", "ppm"),
+}
+
+
+# ---------- protocol (mirrors web/js/protocol.js) ----------
+def xor(s: str) -> str:
+    return "".join(chr(ord(c) ^ ord(XOR_KEY[i % len(XOR_KEY)])) for i, c in enumerate(s))
+
+
+def build_frame(command: str, body=None, encrypted=True) -> str:
+    js = "" if body is None else (body if isinstance(body, str) else json.dumps(body, separators=(",", ":")))
+    payload = f"{command}|{len(js)}|{js}"
+    return f"STX|{xor(payload) if encrypted else payload}|XTS"
+
+
+def parse_frame(raw: str, encrypted: bool) -> dict:
+    text = raw
+    if encrypted and raw not in REJECTIONS:
+        text = "STX|" + xor(raw[4:-4]) + "|XTS"
+    parts = text.split("|")
+    body = parts[3] if len(parts) > 3 else ""
+    try:
+        js = json.loads(body) if body else None
+    except ValueError:
+        js = None
+    return {"command": parts[1] if len(parts) > 1 else "", "json": js, "text": text}
+
+
+def parse_live(js) -> dict[str, float]:
+    out = {}
+    for m in (js or {}).get("measures", []) or []:
+        try:
+            out[str(m["sensor"])] = float(m["value"])
+        except (KeyError, TypeError, ValueError):
+            pass
+    return out
+
+
+# ---------- BLE client ----------
+class AirSafe:
+    def __init__(self, verbose=False):
+        self.verbose = verbose
+        self.client = None
+        self.buf = ""
+        self.reply: asyncio.Future | None = None
+        self.encrypted = True
+
+    def _log(self, arrow, text):
+        if self.verbose:
+            print(f"{datetime.now():%H:%M:%S} {arrow} {text}", file=sys.stderr)
+
+    def _on_data(self, _char, data: bytearray):
+        self.buf += data.decode("latin-1")
+        start = self.buf.find("STX")
+        if start > 0:
+            self.buf = self.buf[start:]
+        if self.buf.startswith("STX") and self.buf.endswith("XTS"):
+            frame, self.buf = self.buf, ""
+            if self.reply and not self.reply.done():
+                self.reply.set_result(frame)
+
+    async def connect(self, name: str | None, timeout=20.0):
+        from bleak import BleakClient, BleakScanner
+
+        print("Looking for the sensor…", file=sys.stderr)
+        dev = await BleakScanner.find_device_by_filter(
+            lambda d, ad: (d.name or ad.local_name or "").startswith(name or NAME_PREFIX)
+            or SERVICE_UUID in [u.lower() for u in ad.service_uuids],
+            timeout=timeout,
+        )
+        if not dev:
+            raise SystemExit("No AirSafe sensor found. Is it powered and within range? Close the vendor app on your phone.")
+        print(f"Connecting to {dev.name} ({dev.address})", file=sys.stderr)
+        self.client = BleakClient(dev)
+        await self.client.connect()
+        # Same order as the vendor app: 103 indications, then 102 notifications; 101 is best effort.
+        for uuid in (CHAR_INDICATE, CHAR_NOTIFY, CHAR_CMD):
+            try:
+                await self.client.start_notify(uuid, self._on_data)
+            except Exception as e:  # noqa: BLE001
+                self._log("·", f"could not subscribe to {uuid[-3:]}: {e}")
+        return dev
+
+    async def close(self):
+        if self.client and self.client.is_connected:
+            await self.client.disconnect()
+
+    async def _attempt(self, command, body, encrypted) -> str:
+        self.buf = ""
+        self.reply = asyncio.get_running_loop().create_future()
+        frame = build_frame(command, body, encrypted)
+        self._log("→", build_frame(command, body, False) + ("  [xor]" if encrypted else ""))
+        data = frame.encode("latin-1")
+        for i in range(0, len(data), CHUNK):
+            await self.client.write_gatt_char(CHAR_CMD, data[i : i + CHUNK], response=True)
+        raw = await asyncio.wait_for(self.reply, REPLY_TIMEOUT_S)
+        return raw
+
+    async def send(self, command, body=None) -> dict:
+        raw = await self._attempt(command, body, self.encrypted)
+        if raw in REJECTIONS and self.encrypted:
+            self._log("←", raw)
+            self._log("·", "sensor wants plain text; switching")
+            self.encrypted = False
+            raw = await self._attempt(command, body, False)
+        if raw in REJECTIONS:
+            raise RuntimeError(f"sensor rejected {command}: {raw}")
+        r = parse_frame(raw, self.encrypted)
+        self._log("←", r["text"] + ("  [xor]" if self.encrypted else ""))
+        return r
+
+    async def measure(self) -> tuple[str | None, dict[str, float]]:
+        r = await self.send("set_live", {"live": True})
+        if (r["json"] or {}).get("code") not in (None, "Ok"):
+            print(f"set_live replied {r['json']}", file=sys.stderr)
+        try:
+            for left in range(WARMUP_S, 0, -5):
+                print(f"\rWarming up sensors… {left:2d} s ", end="", file=sys.stderr, flush=True)
+                await asyncio.sleep(5)
+            print("\rReading…                 ", file=sys.stderr)
+            r = await self.send("get_live")
+        finally:
+            try:
+                await self.send("set_live", {"live": False})
+            except Exception as e:  # noqa: BLE001
+                print(f"set_live false failed: {e}", file=sys.stderr)
+        values = parse_live(r["json"])
+        if not values:
+            raise RuntimeError(f"no readings in reply: {r['text']}")
+        return (r["json"] or {}).get("timestamp"), values
+
+
+def print_values(values: dict[str, float]):
+    for key in list(SENSORS) + [k for k in values if k not in SENSORS]:
+        if key in values:
+            label, unit = SENSORS.get(key, (key, ""))
+            print(f"  {label:<12} {values[key]:>8g} {unit}")
+
+
+def append_csv(path, device_ts, values):
+    keys = list(SENSORS)
+    new = not os.path.exists(path)
+    with open(path, "a", newline="") as f:
+        w = csv.writer(f)
+        if new:
+            w.writerow(["time", "device_time", *keys])
+        w.writerow([datetime.now(timezone.utc).isoformat(timespec="seconds"), device_ts or "", *[values.get(k, "") for k in keys]])
+
+
+async def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("action", choices=["scan", "info", "measure", "poll"])
+    ap.add_argument("--name", help="advertised name, e.g. ARYA_XXXXXXXXXXXX")
+    ap.add_argument("--every", type=float, default=10, help="minutes between readings for poll (default 10)")
+    ap.add_argument("--csv", help="append readings to this CSV file")
+    ap.add_argument("--json", action="store_true", help="print readings as JSON lines")
+    ap.add_argument("-v", "--verbose", action="store_true", help="print every frame")
+    a = ap.parse_args()
+
+    if a.action == "scan":
+        from bleak import BleakScanner
+
+        found = await BleakScanner.discover(timeout=10, return_adv=True)
+        hits = [(d, ad) for d, ad in found.values() if (d.name or ad.local_name or "").startswith(NAME_PREFIX)]
+        for d, ad in hits:
+            print(f"{d.name or ad.local_name}  address={d.address}  rssi={ad.rssi}")
+        if not hits:
+            print("No AirSafe sensor seen in 10 s.")
+        return
+
+    s = AirSafe(verbose=a.verbose)
+    await s.connect(a.name)
+    try:
+        if a.action == "info":
+            for cmd in ("get_config", "status_lamp"):
+                r = await s.send(cmd)
+                print(f"{cmd}: {json.dumps(r['json'], indent=2)}")
+            print(f"Encryption: {'XOR' if s.encrypted else 'plain text'}")
+            return
+        while True:
+            try:
+                if not s.client.is_connected:
+                    await s.connect(a.name)
+                ts, values = await s.measure()
+                now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                if a.json:
+                    print(json.dumps({"time": now, "device_time": ts, **values}), flush=True)
+                else:
+                    print(f"{now} (device time {ts})")
+                    print_values(values)
+                if a.csv:
+                    append_csv(a.csv, ts, values)
+            except Exception as e:  # noqa: BLE001
+                if a.action == "measure":
+                    raise
+                print(f"Reading failed: {e}", file=sys.stderr)
+            if a.action == "measure":
+                return
+            await asyncio.sleep(max(0.0, a.every * 60 - WARMUP_S))
+    finally:
+        await s.close()
+
+
+if __name__ == "__main__":
+    try:
+        asyncio.run(main())
+    except KeyboardInterrupt:
+        pass
