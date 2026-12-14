@@ -1,9 +1,9 @@
 import { AirSafe } from './ble.js';
-import { SENSORS, band, WARMUP_MS } from './protocol.js';
+import { SENSORS, band, WARMUP_MS, parseLive, salvageLive } from './protocol.js';
 import { addReading, allReadings, clearReadings, toCsv } from './store.js';
 import { renderChart } from './chart.js';
 
-const APP_VERSION = '0.7';
+const APP_VERSION = '0.7.1';
 const $ = (id) => document.getElementById(id);
 const sensor = new AirSafe();
 let history = [];
@@ -141,6 +141,11 @@ async function setAuto(on) {
 async function runCmd(name) {
   try {
     const r = await sensor.send(name);
+    if (name === 'get_live') {
+      const live = parseLive(r.json) ?? salvageLive(r.raw, sensor.encrypted);
+      log('info', live ? `get_live readings: ${JSON.stringify(live.values)}` : 'get_live: no readings (empty reply)');
+      return;
+    }
     log('info', `${name}: ${JSON.stringify(r.json)}`);
   } catch (e) {
     log('info', `${name} failed: ${e.message}`);
