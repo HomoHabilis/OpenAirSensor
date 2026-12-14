@@ -8,9 +8,14 @@ server to see what it sends. Nothing outside the standard library is needed.
     python3 tools/local_server.py                  # plain HTTP on port 8080
     python3 tools/local_server.py --tls --port 8443  # HTTPS with a self-signed certificate
 
-Every request is printed and appended to airsafe-requests.jsonl. Each request is
-answered 200 with {"status":true,"code":"Ok"}, which may or may not satisfy the
-firmware; the log will tell. Your computer's LAN addresses are printed at start:
+Every request is printed and appended to airsafe-requests.jsonl, together with
+the reply it got. By default each request is answered 200 with
+{"status":true,"code":"Ok"}. To experiment without restarting, pass
+--replies replies.json: the file is re-read on every request and maps the last
+path segment ("status", "update", ...) or "*" to a reply, for example
+    {"update": {"code": 200, "body": {"status": "ok"}}, "*": {"code": 204}}
+"body" may be a JSON value or a string; "{now}" in a string body is replaced by
+the current UTC time. Your computer's LAN addresses are printed at start:
 use one of them in the PWA's Wi-Fi setup, e.g. http://192.168.1.20:8080/api/qbo/v1
 """
 from __future__ import annotations
@@ -28,7 +33,29 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 LOG_FILE = Path("airsafe-requests.jsonl")
-REPLY = {"status": True, "code": "Ok"}
+REPLY = {"code": 200, "body": {"status": True, "code": "Ok"}}
+REPLIES_FILE: Path | None = None
+
+
+def pick_reply(path: str) -> dict:
+    """The reply for this path: from the replies file when given (re-read each time), else REPLY."""
+    if REPLIES_FILE is not None:
+        try:
+            table = json.loads(REPLIES_FILE.read_text())
+            seg = path.split("?")[0].rstrip("/").rsplit("/", 1)[-1]
+            if seg in table or "*" in table:
+                return table.get(seg, table.get("*"))
+        except (OSError, ValueError) as e:
+            print(f"  (replies file unusable, using default: {e})")
+    return REPLY
+
+
+def encode_body(body) -> bytes:
+    if body is None:
+        return b""
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    text = body if isinstance(body, str) else json.dumps(body)
+    return text.replace("{now}", now).encode()
 
 
 def lan_addresses() -> list[str]:
@@ -67,6 +94,9 @@ class Handler(BaseHTTPRequestHandler):
             "headers": dict(self.headers),
             "body": parsed if parsed is not None else text,
         }
+        reply = pick_reply(self.path)
+        out = encode_body(reply.get("body"))
+        entry["reply"] = {"code": reply.get("code", 200), "body": out.decode("utf-8", "replace")}
         with LOG_FILE.open("a") as f:
             f.write(json.dumps(entry) + "\n")
         print(f"\n=== {entry['time']} {self.client_address[0]} {self.command} {self.path}")
@@ -74,13 +104,15 @@ class Handler(BaseHTTPRequestHandler):
             print(f"  {k}: {v}")
         if text:
             print("  body:", json.dumps(parsed, indent=2) if parsed is not None else text[:2000])
+        print(f"  reply: {entry['reply']['code']} {entry['reply']['body'][:300]}")
         sys.stdout.flush()
-        out = json.dumps(REPLY).encode()
-        self.send_response(200)
-        self.send_header("Content-Type", "application/json")
+        self.send_response(entry["reply"]["code"])
+        if out:
+            self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(out)))
         self.end_headers()
-        self.wfile.write(out)
+        if out:
+            self.wfile.write(out)
 
     do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = _handle
 
@@ -109,7 +141,10 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--port", type=int, default=8080)
     ap.add_argument("--tls", action="store_true", help="serve HTTPS with a self-signed certificate")
+    ap.add_argument("--replies", type=Path, help="JSON file of replies per path, re-read on every request")
     a = ap.parse_args()
+    global REPLIES_FILE
+    REPLIES_FILE = a.replies
 
     httpd = ThreadingHTTPServer(("0.0.0.0", a.port), Handler)
     scheme = "http"
