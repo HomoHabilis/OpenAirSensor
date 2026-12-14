@@ -8,6 +8,7 @@ const REPLY_TIMEOUT_MS = 10_000;
 // get_live replies are long (hundreds of bytes in 20-byte notifications) and the sensor may take a while to build them.
 const SLOW_REPLY_MS = { get_live: 45_000, get_wifi: 30_000 };
 const MAX_READS = 4;
+const IDLE_MS = 3_000;
 // Every reading a real sensor sent in get_live (Dec 2026).
 const EXPECTED_KEYS = ['co2', 'temp2', 'hygro', 'atm', 'temp', 'hygro2', 'ch4', 'co', 'co2eq', 'voc', 'pm1', 'pm2_5', 'pm10', 'light', 'wifi', 'battery'];
 const PLAIN_KEY = 'airsafe.plain';
@@ -74,7 +75,13 @@ export class AirSafe extends EventTarget {
     if (!this.device) throw new Error('No sensor chosen yet');
     this.status('connecting', { name: this.device.name });
     this.log('info', `Connecting to ${this.device.name ?? this.device.id}`);
-    this.server = await this.device.gatt.connect();
+    try {
+      this.server = await this.device.gatt.connect();
+    } catch (e) {
+      this.log('info', `First connection attempt failed (${e.message}); retrying`);
+      await new Promise((r) => setTimeout(r, 1500));
+      this.server = await this.device.gatt.connect();
+    }
     const service = await this.server.getPrimaryService(SERVICE_UUID);
     const [cmd, notify, indicate] = await Promise.all([
       service.getCharacteristic(CHAR_CMD),
@@ -117,7 +124,15 @@ export class AirSafe extends EventTarget {
     const bytes = new Uint8Array(v.buffer, v.byteOffset, v.byteLength);
     this.log('raw', `${event.target.uuid?.slice(-3) ?? '?'} [${bytes.length}] ${hex(bytes)}`);
     const frame = this.assembler.push(bytes);
-    if (!frame) return;
+    if (!frame) {
+      // The sensor sometimes loses the end of a long reply, "|XTS" included. Once packets stop
+      // arriving, hand over what came so the readings in it can still be recovered.
+      if (this.pending && this.assembler.buf.startsWith('STX')) {
+        clearTimeout(this.pending.idle);
+        this.pending.idle = setTimeout(() => this.flushPartial(), IDLE_MS);
+      }
+      return;
+    }
     if (isRejection(frame) || !this.encrypted) this.log('rx', frame);
     else {
       const p = parseFrame(frame, true);
@@ -125,11 +140,23 @@ export class AirSafe extends EventTarget {
       if (!p.command) this.log('info', `Could not decode that frame; raw: ${JSON.stringify(frame)}`);
     }
     if (this.pending) {
-      const { resolve, timer } = this.pending;
+      const { resolve, timer, idle } = this.pending;
       clearTimeout(timer);
+      clearTimeout(idle);
       this.pending = null;
       resolve(frame);
     }
+  }
+
+  flushPartial() {
+    if (!this.pending) return;
+    const partial = this.assembler.buf;
+    this.assembler.reset();
+    const { resolve, timer } = this.pending;
+    clearTimeout(timer);
+    this.pending = null;
+    this.log('info', `Reply stopped after ${partial.length} bytes without its end marker; using what arrived`);
+    resolve(partial + '|XTS');
   }
 
   async writeFrame(frame, readable) {
@@ -142,6 +169,7 @@ export class AirSafe extends EventTarget {
   waitReply(ms = REPLY_TIMEOUT_MS) {
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
+        if (this.pending?.idle) clearTimeout(this.pending.idle);
         this.pending = null;
         const partial = this.assembler.buf;
         if (partial) this.log('info', `Incomplete reply (${partial.length} chars): ${JSON.stringify(partial)}`);
@@ -206,7 +234,14 @@ export class AirSafe extends EventTarget {
       for (let attempt = 1; attempt <= MAX_READS; attempt++) {
         if (signal?.aborted) throw new DOMException('Measurement cancelled', 'AbortError');
         onTick(0, attempt);
-        const reply = await this.getLive();
+        let reply;
+        try {
+          reply = await this.getLive();
+        } catch (e) {
+          if (attempt === 1) throw e;
+          this.log('info', `Retry ${attempt} failed (${e.message}); keeping what arrived before`);
+          break;
+        }
         const whole = parseLive(reply.json);
         const live = whole ?? salvageLive(reply.raw, this.encrypted);
         if (live) {

@@ -37,7 +37,7 @@ WARMUP_S = 60
 REPLY_TIMEOUT_S = 10
 MAX_READS = 4
 EXPECTED_KEYS = ["co2", "temp2", "hygro", "atm", "temp", "hygro2", "ch4", "co", "co2eq", "voc", "pm1", "pm2_5", "pm10", "light", "wifi", "battery"]
-SLOW_REPLY_S = {"get_live": 45, "get_wifi": 30}  # long replies take a while
+SLOW_REPLY_S = {"get_live": 25, "get_wifi": 30}  # long replies take a while
 REJECTIONS = (
     'STX||00040|{"status":false,"code":"Invalid Packet"}|XTS',
     'STX||00041|{"status":false,"code":"Invalid Command"}|XTS',
@@ -165,8 +165,11 @@ class AirSafe:
         try:
             return await asyncio.wait_for(self.reply, SLOW_REPLY_S.get(command, REPLY_TIMEOUT_S))
         except asyncio.TimeoutError:
-            if self.buf:
-                self._log("·", f"incomplete reply ({len(self.buf)} chars): {self.buf!r}")
+            if self.buf.startswith("STX"):
+                # The sensor sometimes loses the end of a long reply; use what arrived.
+                self._log("·", f"reply stopped after {len(self.buf)} bytes without its end marker")
+                partial, self.buf = self.buf, ""
+                return partial + "|XTS"
             raise RuntimeError(f"no reply to {command}") from None
 
     async def send(self, command, body=None) -> dict:
@@ -197,7 +200,13 @@ class AirSafe:
             values: dict[str, float] = {}
             ts = None
             for attempt in range(1, MAX_READS + 1):
-                r = await self.send("get_live")
+                try:
+                    r = await self.send("get_live")
+                except Exception as e:  # noqa: BLE001
+                    if attempt == 1:
+                        raise
+                    print(f"Retry {attempt} failed ({e}); keeping earlier readings", file=sys.stderr)
+                    break
                 whole = parse_live(r["json"])
                 if whole:
                     got_ts, got = (r["json"] or {}).get("timestamp"), whole
