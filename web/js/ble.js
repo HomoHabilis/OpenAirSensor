@@ -79,9 +79,9 @@ export class AirSafe extends EventTarget {
       service.getCharacteristic(CHAR_INDICATE),
     ]);
     this.cmd = cmd;
-    // Same order as the vendor app: 103 indications, then 102 notifications.
-    // The app never turns on 101's descriptor; doing so can make the sensor ask for pairing, which it then rejects.
-    for (const c of [indicate, notify]) {
+    // 103 indications, then 102 notifications, as the vendor app does, then 101 indications.
+    // Tested on a real sensor: replies only arrive once 101 is subscribed too.
+    for (const c of [indicate, notify, cmd]) {
       try {
         c.addEventListener('characteristicvaluechanged', this.onData);
         await c.startNotifications();

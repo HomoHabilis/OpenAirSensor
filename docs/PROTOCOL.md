@@ -9,7 +9,7 @@ The sensor advertises as `ARYA_<BLE MAC without colons>` and offers one custom s
 | UUID | Role |
 | --- | --- |
 | `65333333-a115-11e2-9e9a-0800200ca100` | Service |
-| `65333333-a115-11e2-9e9a-0800200ca101` | Commands are written here in 20-byte chunks, with response. The app has code to enable its indications but never calls it in the normal flow; it does accept incoming values as reply data |
+| `65333333-a115-11e2-9e9a-0800200ca101` | Commands are written here in 20-byte chunks, with response. The app has code to enable its indications. On a real sensor, replies only arrived once 101 was subscribed as well |
 | `65333333-a115-11e2-9e9a-0800200ca102` | Notifications (CCCD `01 00`); replies arrive here |
 | `65333333-a115-11e2-9e9a-0800200ca103` | Indications (CCCD `02 00`); the app turns this on first and won't write until 102 and 103 are both on |
 
