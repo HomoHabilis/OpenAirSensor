@@ -3,7 +3,7 @@ import { SENSORS, band, WARMUP_MS } from './protocol.js';
 import { addReading, allReadings, clearReadings, toCsv } from './store.js';
 import { renderChart } from './chart.js';
 
-const APP_VERSION = '0.5 (debug get_live)';
+const APP_VERSION = '0.6 (debug)';
 const $ = (id) => document.getElementById(id);
 const sensor = new AirSafe();
 let history = [];
@@ -158,6 +158,12 @@ function init() {
   $('version').textContent = `App version ${APP_VERSION}`;
   log('info', `App version ${APP_VERSION}`);
 
+  $('plainMode').checked = !sensor.encrypted;
+  $('plainMode').onchange = (e) => {
+    sensor.encrypted = !e.target.checked;
+    localStorage.setItem('airsafe.plain', e.target.checked ? '1' : '0');
+    log('info', `Frames will be sent ${sensor.encrypted ? 'XOR-encrypted' : 'in plain text'}`);
+  };
   $('connect').onclick = connect;
   $('disconnect').onclick = () => sensor.disconnect();
   $('measure').onclick = measure;
