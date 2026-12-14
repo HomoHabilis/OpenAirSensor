@@ -3,6 +3,7 @@ import { SENSORS, band, WARMUP_MS } from './protocol.js';
 import { addReading, allReadings, clearReadings, toCsv } from './store.js';
 import { renderChart } from './chart.js';
 
+const APP_VERSION = '0.4 (debug get_live)';
 const $ = (id) => document.getElementById(id);
 const sensor = new AirSafe();
 let history = [];
@@ -154,6 +155,8 @@ function init() {
   }
   sensor.addEventListener('status', (e) => setStatus(e.detail.state, e.detail.name));
   sensor.addEventListener('log', (e) => log(e.detail.dir, e.detail.text));
+  $('version').textContent = `App version ${APP_VERSION}`;
+  log('info', `App version ${APP_VERSION}`);
 
   $('connect').onclick = connect;
   $('disconnect').onclick = () => sensor.disconnect();
