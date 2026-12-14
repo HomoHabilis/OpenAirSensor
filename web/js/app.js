@@ -3,7 +3,7 @@ import { SENSORS, band, WARMUP_MS, parseLive, salvageLive, readableRuns } from '
 import { addReading, allReadings, clearReadings, toCsv } from './store.js';
 import { renderChart } from './chart.js';
 
-const APP_VERSION = '0.11';
+const APP_VERSION = '0.12';
 const $ = (id) => document.getElementById(id);
 const sensor = new AirSafe();
 let history = [];
@@ -162,10 +162,34 @@ function findAll(r, re) {
   return texts.flatMap((t) => [...t.matchAll(re)].map((m) => m[1]));
 }
 
-async function wifiScan() {
+// Every Wi-Fi panel message goes to the panel (prominent, scrolled into view) and to the log.
+function wifiSay(text, kind = 'info') {
   const out = $('wifiResult');
-  try {
-    out.textContent = 'Reading config…';
+  out.textContent = text;
+  out.dataset.kind = kind;
+  out.hidden = false;
+  out.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  log('info', `Wi-Fi: ${text}`);
+}
+let wifiBusy = false;
+async function wifiTask(btn, label, fn) {
+  if (wifiBusy) { wifiSay('Still busy with the previous step, please wait.', 'warn'); return; }
+  wifiBusy = true;
+  const old = btn.textContent;
+  btn.textContent = label;
+  $('wifiScan').disabled = $('wifiSend').disabled = true;
+  try { await fn(); } catch (e) { wifiSay(`Failed: ${e.message}`, 'error'); }
+  finally {
+    wifiBusy = false;
+    btn.textContent = old;
+    const on = sensor.connected;
+    $('wifiScan').disabled = $('wifiSend').disabled = !on;
+  }
+}
+
+function wifiScan() {
+  return wifiTask($('wifiScan'), 'Reading…', async () => {
+    wifiSay('Reading config…');
     const cfg = await sensor.send('get_config');
     const dev = findAll(cfg, /"device_id":"([^"]*)"/g)[0];
     const own = findAll(cfg, /"owner":"([^"]*)"/g)[0];
@@ -173,17 +197,16 @@ async function wifiScan() {
     const ssid = findAll(cfg, /"cl_ssid":"([^"]*)"/g)[0];
     if (dev && !$('wifiDevice').value) $('wifiDevice').value = dev;
     if (own && !$('wifiOwner').value) $('wifiOwner').value = own;
-    out.textContent = 'Scanning networks…';
+    wifiSay('Scanning networks…');
     const wifi = await sensor.send('get_wifi');
     const nets = [...new Set(findAll(wifi, /"ssid":"([^"]+)"/g))];
     $('ssidList').innerHTML = nets.map((n) => `<option value="${n.replace(/"/g, '&quot;')}">`).join('');
-    out.textContent = `Current upload address: ${url ?? 'unknown'}${ssid ? ` · current network: ${ssid}` : ''} · networks seen: ${nets.join(', ') || 'none decoded'}`;
-  } catch (e) {
-    out.textContent = `Failed: ${e.message}`;
-  }
+    wifiSay(`Done. Device id: ${dev ?? 'not decoded'} · owner id: ${own ?? 'not decoded'} · upload address: ${url ?? 'not decoded'}${ssid ? ` · current network: ${ssid}` : ''} · networks seen: ${nets.join(', ') || 'none decoded'}`, 'ok');
+  });
 }
 
-async function wifiSend() {
+let wifiArmed = 0;
+function wifiSend() {
   const cfg = {
     ssid: $('wifiSsid').value.trim(),
     key: $('wifiKey').value,
@@ -191,27 +214,40 @@ async function wifiSend() {
     deviceId: $('wifiDevice').value.trim(),
     owner: $('wifiOwner').value.trim(),
   };
-  const out = $('wifiResult');
-  if (!cfg.ssid || !cfg.baseUrl || !cfg.deviceId || !cfg.owner) {
-    out.textContent = 'Fill in network, upload address, device id and owner id (press "Read current config" for the ids).';
+  const missing = [['network', cfg.ssid], ['upload address', cfg.baseUrl], ['device id', cfg.deviceId], ['owner id', cfg.owner]]
+    .filter(([, v]) => !v).map(([n]) => n);
+  if (missing.length) {
+    wifiSay(`Missing: ${missing.join(', ')}. ${missing.some((m) => m.endsWith(' id')) ? 'Press "Read current config" to fill the ids.' : ''}`, 'error');
     return;
   }
   if (Object.values(cfg).some((v) => v.includes('|'))) {
-    out.textContent = 'The sensor protocol uses "|" as a separator, so it can\'t be part of the network name, password or address.';
+    wifiSay('The sensor protocol uses "|" as a separator, so it can\'t be part of the network name, password or address.', 'error');
     return;
   }
-  if (!window.confirm(`Send Wi-Fi "${cfg.ssid}" and upload address ${cfg.baseUrl} to the sensor?\nUndo: hold the reset button 5 s.`)) return;
-  try {
-    out.textContent = 'Sending…';
+  if (!/^https?:\/\//.test(cfg.baseUrl)) {
+    wifiSay('The upload address must start with http:// or https://', 'error');
+    return;
+  }
+  // Two taps instead of window.confirm, which some installed PWAs don't show.
+  const btn = $('wifiSend');
+  if (Date.now() - wifiArmed > 8000) {
+    wifiArmed = Date.now();
+    btn.textContent = 'Tap again to confirm';
+    wifiSay(`Ready to send network "${cfg.ssid}" and upload address ${cfg.baseUrl}. Tap "Tap again to confirm" within 8 s. Undo later: hold the reset button 5 s.`, 'warn');
+    setTimeout(() => { if (!wifiBusy && Date.now() - wifiArmed >= 8000) btn.textContent = 'Send to sensor'; }, 8100);
+    return;
+  }
+  wifiArmed = 0;
+  btn.textContent = 'Send to sensor';
+  return wifiTask(btn, 'Sending…', async () => {
+    wifiSay('Sending settings to the sensor, the reply can take up to 45 s…');
     const r = await sensor.setConfig(cfg);
     const code = r.json?.code ?? findAll(r, /"code":"([^"]*)"/g)[0] ?? '(no code)';
-    out.textContent = code === 'Cfg Ok'
-      ? 'Sensor accepted the settings (Cfg Ok). Watch the local server for requests over the next few minutes.'
-      : `Sensor replied: ${code}`;
     log('info', `set_config reply: ${r.json ? JSON.stringify(r.json) : readableRuns(r.raw, sensor.encrypted).join(' … ')}`);
-  } catch (e) {
-    out.textContent = `Failed: ${e.message}`;
-  }
+    wifiSay(code === 'Cfg Ok'
+      ? 'Sensor accepted the settings (Cfg Ok). Watch the Mac server for requests over the next few minutes.'
+      : `Sensor replied: ${code}`, code === 'Cfg Ok' ? 'ok' : 'warn');
+  });
 }
 
 // ---------- wiring ----------
