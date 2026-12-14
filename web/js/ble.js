@@ -6,7 +6,7 @@ import {
 
 const REPLY_TIMEOUT_MS = 10_000;
 // get_live replies are long (hundreds of bytes in 20-byte notifications) and the sensor may take a while to build them.
-const SLOW_REPLY_MS = { get_live: 45_000, get_wifi: 30_000 };
+const SLOW_REPLY_MS = { get_live: 45_000, get_wifi: 30_000, get_config: 30_000, set_config: 45_000 };
 const MAX_READS = 4;
 const IDLE_MS = 3_000;
 // Every reading a real sensor sent in get_live (Dec 2026).
@@ -210,6 +210,14 @@ export class AirSafe extends EventTarget {
   lampStatus() { return this.send('status_lamp'); }
   setLamp(r, g, b, w) { return this.send('set_lamp', { lamp: `${r}-${g}-${b}-${w}` }); }
   setLive(on) { return this.send('set_live', { live: !!on }); }
+  /** Wi-Fi and upload settings, same fields and order as the vendor app (z7.k). */
+  setConfig({ ssid, key, baseUrl, deviceId, owner, language = 'it' }) {
+    const timestamp = new Date().toISOString().replace(/\.\d{3}Z$/, 'Z');
+    return this.send('set_config', {
+      is_configured: true, language, timestamp, cl_ssid: ssid, cl_auth: '2', cl_key: key,
+      cl_base_url: baseUrl, device_id: deviceId, owner,
+    });
+  }
   getLive() { return this.send('get_live'); }
 
   /**

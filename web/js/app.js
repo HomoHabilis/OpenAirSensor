@@ -3,7 +3,7 @@ import { SENSORS, band, WARMUP_MS, parseLive, salvageLive, readableRuns } from '
 import { addReading, allReadings, clearReadings, toCsv } from './store.js';
 import { renderChart } from './chart.js';
 
-const APP_VERSION = '0.10';
+const APP_VERSION = '0.11';
 const $ = (id) => document.getElementById(id);
 const sensor = new AirSafe();
 let history = [];
@@ -20,7 +20,7 @@ function setStatus(state, name) {
   el.textContent = { connecting: 'Connecting…', connected: name ? `Connected · ${name}` : 'Connected', disconnected: 'Not connected' }[state] ?? state;
   const on = state === 'connected';
   $('connect').textContent = on ? 'Reconnect' : 'Connect';
-  for (const id of ['measure', 'auto', 'interval', 'lampSet', 'lampOff', 'lampStatus', 'disconnect']) $(id).disabled = !on || (id === 'measure' && !!measuring);
+  for (const id of ['measure', 'auto', 'interval', 'lampSet', 'lampOff', 'lampStatus', 'disconnect', 'wifiScan', 'wifiSend']) $(id).disabled = !on || (id === 'measure' && !!measuring);
   document.querySelectorAll('.cmd').forEach((b) => (b.disabled = !on));
   if (!on && measuring) measuring.abort();
 }
@@ -156,6 +156,64 @@ async function runCmd(name) {
   }
 }
 
+// ---------- Wi-Fi setup ----------
+function findAll(r, re) {
+  const texts = r.json ? [JSON.stringify(r.json)] : readableRuns(r.raw, sensor.encrypted);
+  return texts.flatMap((t) => [...t.matchAll(re)].map((m) => m[1]));
+}
+
+async function wifiScan() {
+  const out = $('wifiResult');
+  try {
+    out.textContent = 'Reading config…';
+    const cfg = await sensor.send('get_config');
+    const dev = findAll(cfg, /"device_id":"([^"]*)"/g)[0];
+    const own = findAll(cfg, /"owner":"([^"]*)"/g)[0];
+    const url = findAll(cfg, /"cl_base_url":"([^"]*)"/g)[0];
+    const ssid = findAll(cfg, /"cl_ssid":"([^"]*)"/g)[0];
+    if (dev && !$('wifiDevice').value) $('wifiDevice').value = dev;
+    if (own && !$('wifiOwner').value) $('wifiOwner').value = own;
+    out.textContent = 'Scanning networks…';
+    const wifi = await sensor.send('get_wifi');
+    const nets = [...new Set(findAll(wifi, /"ssid":"([^"]+)"/g))];
+    $('ssidList').innerHTML = nets.map((n) => `<option value="${n.replace(/"/g, '&quot;')}">`).join('');
+    out.textContent = `Current upload address: ${url ?? 'unknown'}${ssid ? ` · current network: ${ssid}` : ''} · networks seen: ${nets.join(', ') || 'none decoded'}`;
+  } catch (e) {
+    out.textContent = `Failed: ${e.message}`;
+  }
+}
+
+async function wifiSend() {
+  const cfg = {
+    ssid: $('wifiSsid').value.trim(),
+    key: $('wifiKey').value,
+    baseUrl: $('wifiUrl').value.trim(),
+    deviceId: $('wifiDevice').value.trim(),
+    owner: $('wifiOwner').value.trim(),
+  };
+  const out = $('wifiResult');
+  if (!cfg.ssid || !cfg.baseUrl || !cfg.deviceId || !cfg.owner) {
+    out.textContent = 'Fill in network, upload address, device id and owner id (press "Read current config" for the ids).';
+    return;
+  }
+  if (Object.values(cfg).some((v) => v.includes('|'))) {
+    out.textContent = 'The sensor protocol uses "|" as a separator, so it can\'t be part of the network name, password or address.';
+    return;
+  }
+  if (!window.confirm(`Send Wi-Fi "${cfg.ssid}" and upload address ${cfg.baseUrl} to the sensor?\nUndo: hold the reset button 5 s.`)) return;
+  try {
+    out.textContent = 'Sending…';
+    const r = await sensor.setConfig(cfg);
+    const code = r.json?.code ?? findAll(r, /"code":"([^"]*)"/g)[0] ?? '(no code)';
+    out.textContent = code === 'Cfg Ok'
+      ? 'Sensor accepted the settings (Cfg Ok). Watch the local server for requests over the next few minutes.'
+      : `Sensor replied: ${code}`;
+    log('info', `set_config reply: ${r.json ? JSON.stringify(r.json) : readableRuns(r.raw, sensor.encrypted).join(' … ')}`);
+  } catch (e) {
+    out.textContent = `Failed: ${e.message}`;
+  }
+}
+
 // ---------- wiring ----------
 function init() {
   if (!AirSafe.supported) {
@@ -173,6 +231,8 @@ function init() {
     localStorage.setItem('airsafe.plain', e.target.checked ? '1' : '0');
     log('info', `Frames will be sent ${sensor.encrypted ? 'XOR-encrypted' : 'in plain text'}`);
   };
+  $('wifiScan').onclick = wifiScan;
+  $('wifiSend').onclick = wifiSend;
   $('connect').onclick = connect;
   $('disconnect').onclick = () => sensor.disconnect();
   $('measure').onclick = measure;

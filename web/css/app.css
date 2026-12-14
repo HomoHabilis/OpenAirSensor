@@ -115,3 +115,6 @@ details.card[open] summary { margin-bottom: 12px; }
   .bar { padding-left: 12px; padding-right: 12px; }
   .pill { max-width: 52vw; }
 }
+.form { display: grid; gap: 8px; margin-top: 10px; }
+.form label { display: grid; gap: 4px; color: var(--muted); font-size: 0.88rem; }
+.form input { font: inherit; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--surface); color: var(--text); }

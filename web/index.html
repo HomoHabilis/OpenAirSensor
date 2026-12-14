@@ -86,6 +86,30 @@
       </div>
     </details>
 
+    <details class="card" id="wifiCard">
+      <summary><h3>Wi-Fi and local server (advanced)</h3></summary>
+      <p class="muted small">
+        Sends the sensor your Wi-Fi details and the address it should upload to, instead of the defunct Nuvap cloud.
+        Your password goes only from this page to the sensor over Bluetooth. To undo, hold the reset button under the
+        base for 5 seconds (blue light, three beeps); the sensor then needs configuring again.
+      </p>
+      <div class="form">
+        <div class="row wrap">
+          <button id="wifiScan" class="btn small ghost" disabled>Read current config and networks</button>
+        </div>
+        <label>Network (2.4 GHz) <input id="wifiSsid" list="ssidList" autocomplete="off"></label>
+        <datalist id="ssidList"></datalist>
+        <label>Password <input id="wifiKey" type="password" autocomplete="off"></label>
+        <label>Upload address <input id="wifiUrl" placeholder="http://192.168.1.20:8080/api/qbo/v1"></label>
+        <label>Device id <input id="wifiDevice" placeholder="from the sensor's config"></label>
+        <label>Owner id <input id="wifiOwner" placeholder="from the sensor's config"></label>
+        <div class="row wrap">
+          <button id="wifiSend" class="btn small" disabled>Send to sensor</button>
+        </div>
+        <p id="wifiResult" class="small"></p>
+      </div>
+    </details>
+
     <details class="card">
       <summary><h3>Device and debug</h3></summary>
       <div class="row wrap">

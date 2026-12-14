@@ -44,6 +44,16 @@ python tools/airsafe_poll.py poll --every 10 --csv readings.csv
 
 On macOS, the terminal app needs Bluetooth permission. Run `info -v` first: it shows whether the sensor wants XOR or plain-text frames and prints the raw replies.
 
+## Wi-Fi with a local server (experimental)
+
+Instead of the defunct Nuvap cloud, the sensor can be told to upload to a computer on your network:
+
+1. On that computer: `python3 tools/local_server.py` (prints the address to use, logs every request to `airsafe-requests.jsonl`).
+2. In the PWA: **Wi-Fi and local server** → *Read current config and networks*, pick your 2.4 GHz network, enter the password and the printed address, *Send to sensor*.
+3. Watch the server output. If nothing arrives over plain HTTP, try `--tls --port 8443` with an `https://` address.
+
+To undo, hold the reset button under the base for 5 seconds (blue light, three beeps).
+
 ## Develop
 
 No build step. Serve `web/` over `localhost` (Web Bluetooth allows `http://localhost`):
