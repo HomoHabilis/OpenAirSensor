@@ -128,6 +128,11 @@ export const SENSORS = {
   voc: { label: 'VOC', unit: 'ppb', group: 'Gases', digits: 0 },
   co: { label: 'CO', unit: 'ppm', group: 'Gases', digits: 1 },
   ch4: { label: 'Methane', unit: 'ppm', group: 'Gases', digits: 0 },
+  co2eq: { label: 'eCO₂ (from VOC)', unit: 'ppm', group: 'Gases', digits: 0 },
+  temp2: { label: 'Internal temp.', unit: '°C', group: 'Device', digits: 1 },
+  hygro2: { label: 'Internal humidity', unit: '%', group: 'Device', digits: 0 },
+  battery: { label: 'Battery', unit: 'V', group: 'Device', digits: 2 },
+  wifi: { label: 'Wi-Fi', unit: '', group: 'Device', digits: 0 },
 };
 
 /**
@@ -143,6 +148,33 @@ export function parseLive(json) {
     if (Number.isFinite(v)) values[String(m.sensor)] = v;
   }
   return { timestamp: json.timestamp ?? null, values };
+}
+
+/**
+ * Recover readings from a get_live reply that lost bytes in transit.
+ * The sensor's Bluetooth bridge sometimes drops a few bytes of a long reply, which shifts the XOR key
+ * for everything after the gap and breaks the JSON. Decrypting with every key shift and keeping the
+ * {"sensor":..,"value":..} pairs that come out intact recovers the readings on both sides of the gap.
+ * @param {string} raw the whole frame, STX|...|XTS, as a latin1 string
+ * @param {boolean} encrypted
+ * @returns {{timestamp: string|null, values: object, salvaged: true}|null}
+ */
+export function salvageLive(raw, encrypted = true) {
+  const mid = raw.slice(4, raw.length - 4);
+  const re = /\{"sensor":"([a-z0-9_]{1,16})","value":"?(-?\d+(?:\.\d+)?)"?\}/g;
+  const values = {};
+  let timestamp = null;
+  const shifts = encrypted ? [...Array(XOR_KEY.length).keys()] : [0];
+  for (const shift of shifts) {
+    let text = mid;
+    if (encrypted) {
+      text = '';
+      for (let i = 0; i < mid.length; i++) text += String.fromCharCode(mid.charCodeAt(i) ^ XOR_KEY.charCodeAt((i + shift) % XOR_KEY.length));
+    }
+    for (const m of text.matchAll(re)) if (!(m[1] in values)) values[m[1]] = parseFloat(m[2]);
+    timestamp ??= text.match(/"timestamp":"([0-9T:Z-]{10,25})"/)?.[1] ?? null;
+  }
+  return Object.keys(values).length ? { timestamp, values, salvaged: true } : null;
 }
 
 /**

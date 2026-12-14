@@ -1,7 +1,7 @@
 // Web Bluetooth client for the AirSafe sensor.
 import {
   SERVICE_UUID, CHAR_CMD, CHAR_NOTIFY, CHAR_INDICATE, NAME_PREFIX,
-  buildFrame, chunk, parseFrame, isRejection, FrameAssembler, parseLive, WARMUP_MS, hex,
+  buildFrame, chunk, parseFrame, isRejection, FrameAssembler, parseLive, salvageLive, WARMUP_MS, hex,
 } from './protocol.js';
 
 const REPLY_TIMEOUT_MS = 10_000;
@@ -198,7 +198,11 @@ export class AirSafe extends EventTarget {
       }
       onTick(0);
       const reply = await this.getLive();
-      const live = parseLive(reply.json);
+      let live = parseLive(reply.json);
+      if (!live) {
+        live = salvageLive(reply.raw, this.encrypted);
+        if (live) this.log('info', `Reply was damaged in transit; recovered ${Object.keys(live.values).length} readings`);
+      }
       if (!live || !Object.keys(live.values).length) throw new Error('Sensor sent no readings; try again');
       return live;
     } finally {

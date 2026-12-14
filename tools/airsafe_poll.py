@@ -44,6 +44,8 @@ SENSORS = {  # key: (label, unit)
     "pm1": ("PM1", "µg/m³"), "pm2_5": ("PM2.5", "µg/m³"), "pm10": ("PM10", "µg/m³"),
     "hygro": ("Humidity", "%"), "temp": ("Temperature", "°C"), "atm": ("Pressure", "hPa"),
     "co2": ("CO2", "ppm"), "voc": ("VOC", "ppb"), "co": ("CO", "ppm"), "ch4": ("Methane", "ppm"),
+    "co2eq": ("eCO2 (VOC)", "ppm"), "temp2": ("Internal temp", "°C"), "hygro2": ("Internal RH", "%"),
+    "battery": ("Battery", "V"), "wifi": ("Wi-Fi", ""),
 }
 
 
@@ -79,6 +81,24 @@ def parse_live(js) -> dict[str, float]:
         except (KeyError, TypeError, ValueError):
             pass
     return out
+
+
+def salvage_live(raw: str, encrypted: bool):
+    """Recover readings from a get_live reply that lost bytes in transit (see web/js/protocol.js)."""
+    import re
+
+    mid = raw[4:-4]
+    pat = re.compile(r'\{"sensor":"([a-z0-9_]{1,16})","value":"?(-?\d+(?:\.\d+)?)"?\}')
+    values: dict[str, float] = {}
+    ts = None
+    for shift in range(len(XOR_KEY)) if encrypted else [0]:
+        text = "".join(chr(ord(c) ^ ord(XOR_KEY[(i + shift) % len(XOR_KEY)])) for i, c in enumerate(mid)) if encrypted else mid
+        for k, v in pat.findall(text):
+            values.setdefault(k, float(v))
+        if ts is None:
+            m = re.search(r'"timestamp":"([0-9T:Z-]{10,25})"', text)
+            ts = m.group(1) if m else None
+    return ts, values
 
 
 # ---------- BLE client ----------
@@ -157,6 +177,7 @@ class AirSafe:
         if raw in REJECTIONS:
             raise RuntimeError(f"sensor rejected {command}: {raw}")
         r = parse_frame(raw, self.encrypted)
+        r["raw"] = raw
         self._log("←", r["text"] + ("  [xor]" if self.encrypted else ""))
         return r
 
@@ -176,9 +197,14 @@ class AirSafe:
             except Exception as e:  # noqa: BLE001
                 print(f"set_live false failed: {e}", file=sys.stderr)
         values = parse_live(r["json"])
+        ts = (r["json"] or {}).get("timestamp")
+        if not values:
+            ts, values = salvage_live(r["raw"], self.encrypted)
+            if values:
+                print(f"Reply was damaged in transit; recovered {len(values)} readings", file=sys.stderr)
         if not values:
             raise RuntimeError(f"no readings in reply: {r['text']}")
-        return (r["json"] or {}).get("timestamp"), values
+        return ts, values
 
 
 def print_values(values: dict[str, float]):

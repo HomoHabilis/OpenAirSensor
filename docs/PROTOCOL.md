@@ -86,6 +86,17 @@ The app's on-demand screen (`j7.n`, "PunctualFragment"):
 
 `cl_base_url` is the server the device uploads telemetry to. Pointing it at a local server might allow Wi-Fi logging without the vendor cloud; that is *unconfirmed* and may not be reversible without a reset.
 
+## Seen on a real sensor (Dec 2026)
+
+- XOR frames are accepted; plain text gets no answer. Commands are written to `...101`; replies come back as **indications on `...101`**, in pieces of 1–20 bytes, so `...101` must be subscribed.
+- The reply length field is zero-padded to 5 digits, e.g. `set_live|00027|{"status":true,"code":"Ok"}`.
+- `get_config` and `status_lamp` got no answer at all.
+- `get_live` answers about 15 s after the request with ~650 bytes. Values are numbers, not strings. Keys seen: `co2`, `temp2`, `hygro`, `atm`, `temp`, `hygro2`, `ch4`, `co`, `co2eq`, `voc`, `pm1`, `pm2_5`, `pm10`, a key starting `li` (probably light), `wifi`, `battery` (volts), followed by `"alarms":[]`. The body also has `device_id`, `owner`, `on_demand_tag` and a `timestamp` from an unset clock (`2000-01-01T…`).
+- Long replies can lose a few bytes in transit. The frame still ends in `XTS`, but every byte after a gap decrypts with the wrong key offset. Both clients recover the readings by decrypting with every key shift and keeping the intact `{"sensor":…,"value":…}` pairs.
+- There are two more characteristics, `...201` and `...202` (indicate + write). `...202` streams events from the Bluetooth module, such as `@E,003E,W,C=04,H=0011,T=01,D=<hex>` for each write to `...102`.
+- The sensor has a battery: unplugging it does not reset it. If it stops answering, switch it off with the button on the base and on again.
+- On macOS (bleak) the link dropped during the 60 s warm-up and the sensor then stayed silent; Android Chrome kept the link.
+
 ## Alarm levels used by the app
 
 The app colours readings with these thresholds: CO 10 / 29 ppm, CH₄ 500 / 8000 ppm, CO₂ 1500 / 1858 ppm, VOC 313 / 3130 ppb, PM10 250 / 500 µg/m³.

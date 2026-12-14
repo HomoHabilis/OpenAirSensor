@@ -80,3 +80,29 @@ test('frames with trailing NUL or newline complete', () => {
   const b = new FrameAssembler();
   assert.equal(b.push(new TextEncoder().encode('STX|x|0||XTS\r\n')), 'STX|x|0||XTS');
 });
+
+test('salvageLive recovers readings around bytes lost in transit', async () => {
+  const { salvageLive } = await import('../web/js/protocol.js');
+  // Shape and value types as sent by a real sensor (numbers, not strings).
+  const body = '{"device_id":"1","owner":"2","on_demand_tag":"-","timestamp":"2000-01-01T00:03:26Z","measures":['
+    + [['co2', 1028], ['temp2', 42.7], ['hygro', 59], ['atm', 990], ['temp', 22.7], ['pm1', 2], ['pm2_5', 3], ['pm10', 10], ['light', 5], ['wifi', 8], ['battery', 4.19], ['voc', 0]]
+      .map(([k, v]) => `{"sensor":"${k}","value":${v}}`).join(',')
+    + '],"alarms":[]}';
+  const intact = 'STX|' + xor(`get_live|${body.length}|${body}`) + '|XTS';
+  // Drop 7 bytes inside "light", as the sensor's bridge sometimes does.
+  const a = intact.indexOf(xor(`get_live|${body.length}|${body}`).slice(body.indexOf('"light"') + 20, body.indexOf('"light"') + 27));
+  const damaged = intact.slice(0, a) + intact.slice(a + 7);
+  const r = parseFrame(damaged, true);
+  assert.equal(parseLive(r.json), null);
+  const s = salvageLive(damaged, true);
+  assert.equal(s.values.pm2_5, 3);
+  assert.equal(s.values.co2, 1028);
+  assert.equal(s.values.battery, 4.19);
+  assert.equal(s.values.wifi, 8);
+  assert.equal(s.values.light, undefined);
+  assert.equal(s.timestamp, '2000-01-01T00:03:26Z');
+});
+
+test('parseLive accepts numeric values', () => {
+  assert.deepEqual(parseLive({ measures: [{ sensor: 'pm2_5', value: 3 }] }).values, { pm2_5: 3 });
+});

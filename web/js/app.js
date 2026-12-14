@@ -3,7 +3,7 @@ import { SENSORS, band, WARMUP_MS } from './protocol.js';
 import { addReading, allReadings, clearReadings, toCsv } from './store.js';
 import { renderChart } from './chart.js';
 
-const APP_VERSION = '0.6 (debug)';
+const APP_VERSION = '0.7';
 const $ = (id) => document.getElementById(id);
 const sensor = new AirSafe();
 let history = [];
@@ -11,7 +11,7 @@ let measuring = null; // AbortController
 let autoTimer = null;
 
 const BAND_TEXT = { good: 'Good', fair: 'Moderate', poor: 'High' };
-const ORDER = ['pm2_5', 'pm10', 'pm1', 'hygro', 'temp', 'co2', 'voc', 'atm', 'co', 'ch4'];
+const ORDER = ['pm2_5', 'pm10', 'pm1', 'hygro', 'temp', 'co2', 'voc', 'atm', 'co', 'ch4', 'co2eq', 'temp2', 'hygro2', 'battery', 'wifi'];
 
 // ---------- UI helpers ----------
 function setStatus(state, name) {
