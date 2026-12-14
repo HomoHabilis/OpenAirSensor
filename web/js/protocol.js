@@ -179,6 +179,29 @@ export function salvageLive(raw, encrypted = true) {
 }
 
 /**
+ * Readable pieces of a damaged reply, in order: decrypts with every key shift and keeps runs of
+ * at least `min` printable characters. Meant for showing long replies (get_config, get_wifi) in the log.
+ * @returns {string[]}
+ */
+export function readableRuns(raw, encrypted = true, min = 12) {
+  const mid = raw.slice(4, raw.length - 4);
+  const runs = [];
+  for (const shift of encrypted ? [...Array(XOR_KEY.length).keys()] : [0]) {
+    let text = '';
+    for (let i = 0; i < mid.length; i++) {
+      const c = encrypted ? mid.charCodeAt(i) ^ XOR_KEY.charCodeAt((i + shift) % XOR_KEY.length) : mid.charCodeAt(i);
+      text += c >= 32 && c < 127 ? String.fromCharCode(c) : '\0';
+    }
+    for (const m of text.matchAll(new RegExp(`[^\\0]{${min},}`, 'g'))) {
+      // Short runs of random bytes can look printable; keep those that look like JSON text.
+      if (/"[a-z_0-9]+":/.test(m[0])) runs.push({ at: m.index, text: m[0] });
+    }
+  }
+  runs.sort((a, b) => a.at - b.at);
+  return runs.map((r) => r.text);
+}
+
+/**
  * A rough band for a reading: 'good' | 'fair' | 'poor' | null.
  * PM thresholds follow the WHO 2021 24-hour guidelines (PM2.5 15, PM10 45 µg/m³);
  * humidity targets 40–50 % for dust-mite control; gas bands follow the vendor app's alarm levels.

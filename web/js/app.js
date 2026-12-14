@@ -1,9 +1,9 @@
 import { AirSafe } from './ble.js';
-import { SENSORS, band, WARMUP_MS, parseLive, salvageLive } from './protocol.js';
+import { SENSORS, band, WARMUP_MS, parseLive, salvageLive, readableRuns } from './protocol.js';
 import { addReading, allReadings, clearReadings, toCsv } from './store.js';
 import { renderChart } from './chart.js';
 
-const APP_VERSION = '0.9';
+const APP_VERSION = '0.10';
 const $ = (id) => document.getElementById(id);
 const sensor = new AirSafe();
 let history = [];
@@ -146,7 +146,11 @@ async function runCmd(name) {
       log('info', live ? `get_live readings: ${JSON.stringify(live.values)}` : 'get_live: no readings (empty reply)');
       return;
     }
-    log('info', `${name}: ${JSON.stringify(r.json)}`);
+    if (r.json) log('info', `${name}: ${JSON.stringify(r.json, null, 1)}`);
+    else {
+      const runs = readableRuns(r.raw, sensor.encrypted);
+      log('info', `${name} (damaged in transit, readable parts; "…" marks gaps):\n${runs.join('\n…')}`);
+    }
   } catch (e) {
     log('info', `${name} failed: ${e.message}`);
   }
