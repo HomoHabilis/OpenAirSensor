@@ -1,10 +1,12 @@
 // Web Bluetooth client for the AirSafe sensor.
 import {
   SERVICE_UUID, CHAR_CMD, CHAR_NOTIFY, CHAR_INDICATE, NAME_PREFIX,
-  buildFrame, chunk, parseFrame, isRejection, FrameAssembler, parseLive, WARMUP_MS,
+  buildFrame, chunk, parseFrame, isRejection, FrameAssembler, parseLive, WARMUP_MS, hex,
 } from './protocol.js';
 
 const REPLY_TIMEOUT_MS = 10_000;
+// get_live replies are long (hundreds of bytes in 20-byte notifications) and the sensor may take a while to build them.
+const SLOW_REPLY_MS = { get_live: 45_000, get_wifi: 30_000 };
 const PLAIN_KEY = 'airsafe.plain';
 
 export class AirSafe extends EventTarget {
@@ -110,9 +112,15 @@ export class AirSafe extends EventTarget {
   onData(event) {
     const v = event.target.value;
     const bytes = new Uint8Array(v.buffer, v.byteOffset, v.byteLength);
+    this.log('raw', `${event.target.uuid?.slice(-3) ?? '?'} [${bytes.length}] ${hex(bytes)}`);
     const frame = this.assembler.push(bytes);
     if (!frame) return;
-    this.log('rx', isRejection(frame) || !this.encrypted ? frame : parseFrame(frame, true).text + '  [xor]');
+    if (isRejection(frame) || !this.encrypted) this.log('rx', frame);
+    else {
+      const p = parseFrame(frame, true);
+      this.log('rx', p.text + '  [xor]');
+      if (!p.command) this.log('info', `Could not decode that frame; raw: ${JSON.stringify(frame)}`);
+    }
     if (this.pending) {
       const { resolve, timer } = this.pending;
       clearTimeout(timer);
@@ -128,12 +136,14 @@ export class AirSafe extends EventTarget {
     }
   }
 
-  waitReply() {
+  waitReply(ms = REPLY_TIMEOUT_MS) {
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending = null;
+        const partial = this.assembler.buf;
+        if (partial) this.log('info', `Incomplete reply (${partial.length} chars): ${JSON.stringify(partial)}`);
         reject(new Error('No reply from sensor'));
-      }, REPLY_TIMEOUT_MS);
+      }, ms);
       this.pending = { resolve, reject, timer };
     });
   }
@@ -144,7 +154,7 @@ export class AirSafe extends EventTarget {
       if (!this.connected) await this.connect();
       const attempt = async (encrypted) => {
         this.assembler.reset();
-        const reply = this.waitReply();
+        const reply = this.waitReply(SLOW_REPLY_MS[command]);
         await this.writeFrame(buildFrame(command, body, encrypted), buildFrame(command, body, false) + (encrypted ? '  [xor]' : ''));
         return reply;
       };

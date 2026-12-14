@@ -49,9 +49,14 @@ export function chunk(frame, size = CHUNK_SIZE) {
   return chunks;
 }
 
-/** True once a buffered reply is a whole frame. */
+/** True once a buffered reply is a whole frame (trailing NUL, CR or LF tolerated). */
 export function isComplete(text) {
-  return text.startsWith('STX') && text.endsWith('XTS');
+  return text.startsWith('STX') && text.replace(/[\0\r\n\s]+$/, '').endsWith('XTS');
+}
+
+/** Bytes as hex, for the debug log. */
+export function hex(bytes) {
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join(' ');
 }
 
 /** True if the device rejected the frame (the cue to fall back to plain text). */
@@ -97,7 +102,7 @@ export class FrameAssembler {
     const start = this.buf.indexOf('STX');
     if (start > 0) this.buf = this.buf.slice(start);
     if (isComplete(this.buf)) {
-      const frame = this.buf;
+      const frame = this.buf.replace(/[\0\r\n\s]+$/, '');
       this.buf = '';
       return frame;
     }

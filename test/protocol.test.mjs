@@ -73,3 +73,10 @@ test('bands', () => {
   assert.equal(band('hygro', 65), 'poor');
   assert.equal(band('temp', 21), null);
 });
+
+test('frames with trailing NUL or newline complete', () => {
+  const a = new FrameAssembler();
+  assert.equal(a.push(new TextEncoder().encode('STX|set_live|13|{"code":"Ok"}|XTS\0')), 'STX|set_live|13|{"code":"Ok"}|XTS');
+  const b = new FrameAssembler();
+  assert.equal(b.push(new TextEncoder().encode('STX|x|0||XTS\r\n')), 'STX|x|0||XTS');
+});

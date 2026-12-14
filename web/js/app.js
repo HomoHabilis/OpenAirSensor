@@ -26,7 +26,8 @@ function setStatus(state, name) {
 
 function log(dir, text) {
   const el = $('log');
-  const arrow = { tx: '→', rx: '←', info: '·' }[dir] ?? dir;
+  if (dir === 'raw' && !$('rawLog').checked) return;
+  const arrow = { tx: '→', rx: '←', info: '·', raw: '  ⋯' }[dir] ?? dir;
   const line = `${new Date().toLocaleTimeString()} ${arrow} ${text}\n`;
   el.textContent = (el.textContent + line).split('\n').slice(-400).join('\n');
   el.scrollTop = el.scrollHeight;
@@ -72,6 +73,7 @@ function renderHistory() {
   sel.innerHTML = keys.map((k) => `<option value="${k}">${SENSORS[k]?.label ?? k}</option>`).join('');
   if (keys.includes(current)) sel.value = current;
   const key = sel.value;
+  sel.hidden = !keys.length;
   $('historyCount').textContent = history.length ? `${history.length} reading${history.length === 1 ? '' : 's'} stored on this device` : '';
   renderChart($('chart'), history, key, SENSORS[key]);
 }

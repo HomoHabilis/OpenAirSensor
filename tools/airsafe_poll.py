@@ -35,6 +35,7 @@ XOR_KEY = "eLbOXcs2FKgb4caQ"
 CHUNK = 20
 WARMUP_S = 60
 REPLY_TIMEOUT_S = 10
+SLOW_REPLY_S = {"get_live": 45, "get_wifi": 30}  # long replies take a while
 REJECTIONS = (
     'STX||00040|{"status":false,"code":"Invalid Packet"}|XTS',
     'STX||00041|{"status":false,"code":"Invalid Command"}|XTS',
@@ -93,13 +94,14 @@ class AirSafe:
         if self.verbose:
             print(f"{datetime.now():%H:%M:%S} {arrow} {text}", file=sys.stderr)
 
-    def _on_data(self, _char, data: bytearray):
+    def _on_data(self, char, data: bytearray):
+        self._log("⋯", f"{str(getattr(char, 'uuid', char))[-3:]} [{len(data)}] {data.hex(' ')}")
         self.buf += data.decode("latin-1")
         start = self.buf.find("STX")
         if start > 0:
             self.buf = self.buf[start:]
-        if self.buf.startswith("STX") and self.buf.endswith("XTS"):
-            frame, self.buf = self.buf, ""
+        if self.buf.startswith("STX") and self.buf.rstrip("\0\r\n ").endswith("XTS"):
+            frame, self.buf = self.buf.rstrip("\0\r\n "), ""
             if self.reply and not self.reply.done():
                 self.reply.set_result(frame)
 
@@ -138,8 +140,12 @@ class AirSafe:
         data = frame.encode("latin-1")
         for i in range(0, len(data), CHUNK):
             await self.client.write_gatt_char(CHAR_CMD, data[i : i + CHUNK], response=True)
-        raw = await asyncio.wait_for(self.reply, REPLY_TIMEOUT_S)
-        return raw
+        try:
+            return await asyncio.wait_for(self.reply, SLOW_REPLY_S.get(command, REPLY_TIMEOUT_S))
+        except asyncio.TimeoutError:
+            if self.buf:
+                self._log("·", f"incomplete reply ({len(self.buf)} chars): {self.buf!r}")
+            raise RuntimeError(f"no reply to {command}") from None
 
     async def send(self, command, body=None) -> dict:
         raw = await self._attempt(command, body, self.encrypted)
