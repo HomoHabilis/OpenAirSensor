@@ -7,6 +7,9 @@ import {
 const REPLY_TIMEOUT_MS = 10_000;
 // get_live replies are long (hundreds of bytes in 20-byte notifications) and the sensor may take a while to build them.
 const SLOW_REPLY_MS = { get_live: 45_000, get_wifi: 30_000 };
+const MAX_READS = 4;
+// Every reading a real sensor sent in get_live (Dec 2026).
+const EXPECTED_KEYS = ['co2', 'temp2', 'hygro', 'atm', 'temp', 'hygro2', 'ch4', 'co', 'co2eq', 'voc', 'pm1', 'pm2_5', 'pm10', 'light', 'wifi', 'battery'];
 const PLAIN_KEY = 'airsafe.plain';
 
 export class AirSafe extends EventTarget {
@@ -196,14 +199,27 @@ export class AirSafe extends EventTarget {
         onTick(end - Date.now());
         await new Promise((r) => setTimeout(r, 500));
       }
-      onTick(0);
-      const reply = await this.getLive();
-      let live = parseLive(reply.json);
-      if (!live) {
-        live = salvageLive(reply.raw, this.encrypted);
-        if (live) this.log('info', `Reply was damaged in transit; recovered ${Object.keys(live.values).length} readings`);
+      // A long reply can lose bytes inside the sensor (see docs/PROTOCOL.md). Each get_live loses different
+      // bytes, so ask again while readings are missing and merge what arrives intact.
+      const values = {};
+      let timestamp = null;
+      for (let attempt = 1; attempt <= MAX_READS; attempt++) {
+        if (signal?.aborted) throw new DOMException('Measurement cancelled', 'AbortError');
+        onTick(0, attempt);
+        const reply = await this.getLive();
+        const whole = parseLive(reply.json);
+        const live = whole ?? salvageLive(reply.raw, this.encrypted);
+        if (live) {
+          for (const [k, v] of Object.entries(live.values)) if (!(k in values)) values[k] = v;
+          timestamp ??= live.timestamp;
+        }
+        const missing = EXPECTED_KEYS.filter((k) => !(k in values));
+        if (whole) break;
+        this.log('info', `Reply ${attempt} was damaged in transit; ${missing.length ? `still missing ${missing.join(', ')}` : 'all readings recovered'}`);
+        if (!missing.length) break;
       }
-      if (!live || !Object.keys(live.values).length) throw new Error('Sensor sent no readings; try again');
+      const live = Object.keys(values).length ? { timestamp, values } : null;
+      if (!live) throw new Error('Sensor sent no readings; try again');
       return live;
     } finally {
       this.setLive(false).catch((e) => this.log('info', `set_live false failed: ${e.message}`));

@@ -129,6 +129,7 @@ export const SENSORS = {
   co: { label: 'CO', unit: 'ppm', group: 'Gases', digits: 1 },
   ch4: { label: 'Methane', unit: 'ppm', group: 'Gases', digits: 0 },
   co2eq: { label: 'eCO₂ (from VOC)', unit: 'ppm', group: 'Gases', digits: 0 },
+  light: { label: 'Light', unit: '', group: 'Climate', digits: 0 },
   temp2: { label: 'Internal temp.', unit: '°C', group: 'Device', digits: 1 },
   hygro2: { label: 'Internal humidity', unit: '%', group: 'Device', digits: 0 },
   battery: { label: 'Battery', unit: 'V', group: 'Device', digits: 2 },

@@ -3,7 +3,7 @@ import { SENSORS, band, WARMUP_MS, parseLive, salvageLive } from './protocol.js'
 import { addReading, allReadings, clearReadings, toCsv } from './store.js';
 import { renderChart } from './chart.js';
 
-const APP_VERSION = '0.7.1';
+const APP_VERSION = '0.8';
 const $ = (id) => document.getElementById(id);
 const sensor = new AirSafe();
 let history = [];
@@ -11,7 +11,7 @@ let measuring = null; // AbortController
 let autoTimer = null;
 
 const BAND_TEXT = { good: 'Good', fair: 'Moderate', poor: 'High' };
-const ORDER = ['pm2_5', 'pm10', 'pm1', 'hygro', 'temp', 'co2', 'voc', 'atm', 'co', 'ch4', 'co2eq', 'temp2', 'hygro2', 'battery', 'wifi'];
+const ORDER = ['pm2_5', 'pm10', 'pm1', 'hygro', 'temp', 'co2', 'voc', 'atm', 'co', 'ch4', 'co2eq', 'light', 'temp2', 'hygro2', 'battery', 'wifi'];
 
 // ---------- UI helpers ----------
 function setStatus(state, name) {
@@ -96,10 +96,10 @@ async function measure() {
   $('cancel').hidden = false;
   $('progress').hidden = false;
   try {
-    const live = await sensor.measure((left) => {
+    const live = await sensor.measure((left, attempt = 1) => {
       const pct = 100 * (1 - left / WARMUP_MS);
       $('progressFill').style.width = `${pct}%`;
-      $('progressText').textContent = left > 0 ? `Warming up sensors… ${Math.ceil(left / 1000)} s` : 'Reading…';
+      $('progressText').textContent = left > 0 ? `Warming up sensors… ${Math.ceil(left / 1000)} s` : attempt > 1 ? `Reading again for missing values (${attempt})…` : 'Reading… (about 15 s)';
     }, measuring.signal);
     const rec = { t: Date.now(), deviceTs: live.timestamp, values: live.values };
     await addReading(rec);

@@ -35,6 +35,8 @@ XOR_KEY = "eLbOXcs2FKgb4caQ"
 CHUNK = 20
 WARMUP_S = 60
 REPLY_TIMEOUT_S = 10
+MAX_READS = 4
+EXPECTED_KEYS = ["co2", "temp2", "hygro", "atm", "temp", "hygro2", "ch4", "co", "co2eq", "voc", "pm1", "pm2_5", "pm10", "light", "wifi", "battery"]
 SLOW_REPLY_S = {"get_live": 45, "get_wifi": 30}  # long replies take a while
 REJECTIONS = (
     'STX||00040|{"status":false,"code":"Invalid Packet"}|XTS',
@@ -45,7 +47,7 @@ SENSORS = {  # key: (label, unit)
     "hygro": ("Humidity", "%"), "temp": ("Temperature", "°C"), "atm": ("Pressure", "hPa"),
     "co2": ("CO2", "ppm"), "voc": ("VOC", "ppb"), "co": ("CO", "ppm"), "ch4": ("Methane", "ppm"),
     "co2eq": ("eCO2 (VOC)", "ppm"), "temp2": ("Internal temp", "°C"), "hygro2": ("Internal RH", "%"),
-    "battery": ("Battery", "V"), "wifi": ("Wi-Fi", ""),
+    "battery": ("Battery", "V"), "wifi": ("Wi-Fi", ""), "light": ("Light", ""),
 }
 
 
@@ -190,20 +192,33 @@ class AirSafe:
                 print(f"\rWarming up sensors… {left:2d} s ", end="", file=sys.stderr, flush=True)
                 await asyncio.sleep(5)
             print("\rReading…                 ", file=sys.stderr)
-            r = await self.send("get_live")
+            # Long replies can lose bytes inside the sensor; each get_live loses different bytes,
+            # so ask again while readings are missing and merge what arrives intact.
+            values: dict[str, float] = {}
+            ts = None
+            for attempt in range(1, MAX_READS + 1):
+                r = await self.send("get_live")
+                whole = parse_live(r["json"])
+                if whole:
+                    got_ts, got = (r["json"] or {}).get("timestamp"), whole
+                else:
+                    got_ts, got = salvage_live(r["raw"], self.encrypted)
+                for k, v in got.items():
+                    values.setdefault(k, v)
+                ts = ts or got_ts
+                missing = [k for k in EXPECTED_KEYS if k not in values]
+                if whole:
+                    break
+                print(f"Reply {attempt} damaged in transit; missing: {', '.join(missing) or 'nothing'}", file=sys.stderr)
+                if not missing:
+                    break
         finally:
             try:
                 await self.send("set_live", {"live": False})
             except Exception as e:  # noqa: BLE001
                 print(f"set_live false failed: {e}", file=sys.stderr)
-        values = parse_live(r["json"])
-        ts = (r["json"] or {}).get("timestamp")
         if not values:
-            ts, values = salvage_live(r["raw"], self.encrypted)
-            if values:
-                print(f"Reply was damaged in transit; recovered {len(values)} readings", file=sys.stderr)
-        if not values:
-            raise RuntimeError(f"no readings in reply: {r['text']}")
+            raise RuntimeError("no readings in reply")
         return ts, values
 
 
