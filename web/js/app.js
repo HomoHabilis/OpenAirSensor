@@ -3,7 +3,7 @@ import { SENSORS, band, WARMUP_MS, parseLive, salvageLive, readableRuns } from '
 import { addReading, allReadings, clearReadings, toCsv } from './store.js';
 import { renderChart } from './chart.js';
 
-const APP_VERSION = '0.13';
+const APP_VERSION = '0.14';
 const $ = (id) => document.getElementById(id);
 const sensor = new AirSafe();
 let history = [];
@@ -20,7 +20,7 @@ function setStatus(state, name) {
   el.textContent = { connecting: 'Connecting…', connected: name ? `Connected · ${name}` : 'Connected', disconnected: 'Not connected' }[state] ?? state;
   const on = state === 'connected';
   $('connect').textContent = on ? 'Reconnect' : 'Connect';
-  for (const id of ['measure', 'auto', 'interval', 'lampSet', 'lampOff', 'lampStatus', 'disconnect', 'wifiScan', 'wifiSend']) $(id).disabled = !on || (id === 'measure' && !!measuring);
+  for (const id of ['measure', 'auto', 'interval', 'lampSet', 'lampOff', 'lampStatus', 'disconnect', 'wifiScan', 'wifiSend', 'extraSend']) $(id).disabled = !on || (id === 'measure' && !!measuring);
   document.querySelectorAll('.cmd').forEach((b) => (b.disabled = !on));
   if (!on && measuring) measuring.abort();
 }
@@ -179,13 +179,13 @@ async function wifiTask(btn, label, fn) {
   wifiBusy = true;
   const old = btn.textContent;
   btn.textContent = label;
-  $('wifiScan').disabled = $('wifiSend').disabled = true;
+  $('wifiScan').disabled = $('wifiSend').disabled = $('extraSend').disabled = true;
   try { await fn(); } catch (e) { wifiSay(`Failed: ${e.message}`, 'error'); }
   finally {
     wifiBusy = false;
     btn.textContent = old;
     const on = sensor.connected;
-    $('wifiScan').disabled = $('wifiSend').disabled = !on;
+    $('wifiScan').disabled = $('wifiSend').disabled = $('extraSend').disabled = !on;
   }
 }
 
@@ -207,6 +207,40 @@ function wifiScan() {
   });
 }
 
+function readExtra() {
+  const t = $('wifiExtra').value.trim();
+  if (!t) return {};
+  let v;
+  try { v = JSON.parse(t); } catch { throw new Error('Extra settings are not valid JSON, e.g. {"volume":0}'); }
+  if (!v || typeof v !== 'object' || Array.isArray(v)) throw new Error('Extra settings must be a JSON object, e.g. {"volume":0}');
+  if (JSON.stringify(v).includes('|')) throw new Error('Extra settings can\'t contain "|"');
+  return v;
+}
+
+let extraArmed = 0;
+function extraSend() {
+  let extra;
+  try { extra = readExtra(); } catch (e) { wifiSay(e.message, 'error'); return; }
+  if (!Object.keys(extra).length) { wifiSay('Type the extra settings first, e.g. {"volume":0}', 'error'); return; }
+  const btn = $('extraSend');
+  if (Date.now() - extraArmed > 8000) {
+    extraArmed = Date.now();
+    btn.textContent = 'Tap again to confirm';
+    wifiSay(`Ready to send only ${JSON.stringify(extra)} as set_config. Experimental: the sensor might drop its Wi-Fi settings, in which case send the full Wi-Fi form again. Tap again within 8 s.`, 'warn');
+    setTimeout(() => { if (!wifiBusy && Date.now() - extraArmed >= 8000) btn.textContent = 'Send only extra settings'; }, 8100);
+    return;
+  }
+  extraArmed = 0;
+  btn.textContent = 'Send only extra settings';
+  return wifiTask(btn, 'Sending…', async () => {
+    wifiSay(`Sending ${JSON.stringify(extra)}…`);
+    const r = await sensor.send('set_config', extra);
+    const code = r.json?.code ?? findAll(r, /"code":"([^"]*)"/g)[0] ?? '(no code)';
+    log('info', `set_config reply: ${r.json ? JSON.stringify(r.json) : readableRuns(r.raw, sensor.encrypted).join(' … ')}`);
+    wifiSay(`Sensor replied: ${code}`, code === 'Cfg Ok' ? 'ok' : 'warn');
+  });
+}
+
 let wifiArmed = 0;
 function wifiSend() {
   const cfg = {
@@ -216,13 +250,14 @@ function wifiSend() {
     deviceId: $('wifiDevice').value.trim(),
     owner: $('wifiOwner').value.trim(),
   };
+  try { cfg.extra = readExtra(); } catch (e) { wifiSay(e.message, 'error'); return; }
   const missing = [['network', cfg.ssid], ['upload address', cfg.baseUrl], ['device id', cfg.deviceId], ['owner id', cfg.owner]]
     .filter(([, v]) => !v).map(([n]) => n);
   if (missing.length) {
     wifiSay(`Missing: ${missing.join(', ')}. ${missing.some((m) => m.endsWith(' id')) ? 'Press "Read current config" to fill the ids.' : ''}`, 'error');
     return;
   }
-  if (Object.values(cfg).some((v) => v.includes('|'))) {
+  if (Object.values(cfg).some((v) => typeof v === 'string' && v.includes('|'))) {
     wifiSay('The sensor protocol uses "|" as a separator, so it can\'t be part of the network name, password or address.', 'error');
     return;
   }
@@ -235,7 +270,7 @@ function wifiSend() {
   if (Date.now() - wifiArmed > 8000) {
     wifiArmed = Date.now();
     btn.textContent = 'Tap again to confirm';
-    wifiSay(`Ready to send network "${cfg.ssid}" and upload address ${cfg.baseUrl}. Tap "Tap again to confirm" within 8 s. Undo later: hold the reset button 5 s.`, 'warn');
+    wifiSay(`Ready to send network "${cfg.ssid}" and upload address ${cfg.baseUrl}${Object.keys(cfg.extra).length ? ` plus ${JSON.stringify(cfg.extra)}` : ''}. Tap "Tap again to confirm" within 8 s. Undo later: hold the reset button 5 s.`, 'warn');
     setTimeout(() => { if (!wifiBusy && Date.now() - wifiArmed >= 8000) btn.textContent = 'Send to sensor'; }, 8100);
     return;
   }
@@ -271,6 +306,7 @@ function init() {
   };
   $('wifiScan').onclick = wifiScan;
   $('wifiSend').onclick = wifiSend;
+  $('extraSend').onclick = extraSend;
   $('connect').onclick = connect;
   $('disconnect').onclick = () => sensor.disconnect();
   $('measure').onclick = measure;

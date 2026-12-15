@@ -103,8 +103,10 @@
         <label>Upload address <input id="wifiUrl" placeholder="http://192.168.1.20:8080/api/qbo/v1"></label>
         <label>Device id <input id="wifiDevice" placeholder="from the sensor's config"></label>
         <label>Owner id <input id="wifiOwner" placeholder="from the sensor's config"></label>
+        <label>Extra settings (JSON, optional, experimental) <input id="wifiExtra" autocomplete="off" spellcheck="false" placeholder='{"volume":0}'></label>
         <div class="row wrap">
           <button id="wifiSend" class="btn small" disabled>Send to sensor</button>
+          <button id="extraSend" class="btn small ghost" disabled>Send only extra settings</button>
         </div>
         <p id="wifiResult" class="notice" role="status" aria-live="polite" hidden></p>
       </div>

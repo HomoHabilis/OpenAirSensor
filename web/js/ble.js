@@ -211,11 +211,11 @@ export class AirSafe extends EventTarget {
   setLamp(r, g, b, w) { return this.send('set_lamp', { lamp: `${r}-${g}-${b}-${w}` }); }
   setLive(on) { return this.send('set_live', { live: !!on }); }
   /** Wi-Fi and upload settings, same fields and order as the vendor app (z7.k). */
-  setConfig({ ssid, key, baseUrl, deviceId, owner, language = 'it' }) {
+  setConfig({ ssid, key, baseUrl, deviceId, owner, language = 'it', extra = {} }) {
     const timestamp = new Date().toISOString().replace(/\.\d{3}Z$/, 'Z');
     return this.send('set_config', {
       is_configured: true, language, timestamp, cl_ssid: ssid, cl_auth: '2', cl_key: key,
-      cl_base_url: baseUrl, device_id: deviceId, owner,
+      cl_base_url: baseUrl, device_id: deviceId, owner, ...extra,
     });
   }
   getLive() { return this.send('get_live'); }
