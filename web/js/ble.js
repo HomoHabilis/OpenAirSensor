@@ -10,7 +10,9 @@ const SLOW_REPLY_MS = { get_live: 45_000, get_wifi: 30_000, get_config: 30_000, 
 const MAX_READS = 4;
 const IDLE_MS = 3_000;
 // Every reading a real sensor sent in get_live (Dec 2026).
-const EXPECTED_KEYS = ['co2', 'temp2', 'hygro', 'atm', 'temp', 'hygro2', 'ch4', 'co', 'co2eq', 'voc', 'pm1', 'pm2_5', 'pm10', 'light', 'wifi', 'battery'];
+// Readings worth asking again for. Wi-Fi signal strength is left out: it is not an air reading, and on a sensor
+// in Wi-Fi mode the same bytes around it are lost on every retry.
+const EXPECTED_KEYS = ['co2', 'temp2', 'hygro', 'atm', 'temp', 'hygro2', 'ch4', 'co', 'co2eq', 'voc', 'pm1', 'pm2_5', 'pm10', 'light', 'battery'];
 const PLAIN_KEY = 'airsafe.plain';
 
 export class AirSafe extends EventTarget {

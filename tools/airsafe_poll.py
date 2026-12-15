@@ -36,7 +36,7 @@ CHUNK = 20
 WARMUP_S = 60
 REPLY_TIMEOUT_S = 10
 MAX_READS = 4
-EXPECTED_KEYS = ["co2", "temp2", "hygro", "atm", "temp", "hygro2", "ch4", "co", "co2eq", "voc", "pm1", "pm2_5", "pm10", "light", "wifi", "battery"]
+EXPECTED_KEYS = ["co2", "temp2", "hygro", "atm", "temp", "hygro2", "ch4", "co", "co2eq", "voc", "pm1", "pm2_5", "pm10", "light", "battery"]  # wifi RSSI not retried for
 SLOW_REPLY_S = {"get_live": 25, "get_wifi": 30}  # long replies take a while
 REJECTIONS = (
     'STX||00040|{"status":false,"code":"Invalid Packet"}|XTS',
@@ -90,7 +90,7 @@ def salvage_live(raw: str, encrypted: bool):
     import re
 
     mid = raw[4:-4]
-    pat = re.compile(r'\{"sensor":"([a-z0-9_]{1,16})","value":"?(-?\d+(?:\.\d+)?)"?\}')
+    pat = re.compile(r'"sensor":"([a-z0-9_]{1,16})","value":"?(-?\d+(?:\.\d+)?)"?\}')
     values: dict[str, float] = {}
     ts = None
     for shift in range(len(XOR_KEY)) if encrypted else [0]:
