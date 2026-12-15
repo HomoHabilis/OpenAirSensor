@@ -43,6 +43,15 @@
         <p id="progressText">Warming up sensors…</p>
       </div>
       <label class="auto">
+        Pause between measurements
+        <select id="cooldown">
+          <option value="0">none</option>
+          <option value="2" selected>2 min</option>
+          <option value="5">5 min</option>
+          <option value="10">10 min</option>
+        </select>
+      </label>
+      <label class="auto">
         <input type="checkbox" id="auto" disabled>
         Repeat every
         <select id="interval" disabled>

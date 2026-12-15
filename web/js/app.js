@@ -3,7 +3,7 @@ import { SENSORS, band, WARMUP_MS, parseLive, salvageLive, readableRuns } from '
 import { addReading, allReadings, clearReadings, toCsv } from './store.js';
 import { renderChart } from './chart.js';
 
-const APP_VERSION = '0.16';
+const APP_VERSION = '0.17';
 const $ = (id) => document.getElementById(id);
 const sensor = new AirSafe();
 let history = [];
@@ -23,6 +23,7 @@ function setStatus(state, name) {
   for (const id of ['measure', 'auto', 'interval', 'lampSet', 'lampOff', 'lampStatus', 'disconnect', 'wifiScan', 'wifiSend', 'extraSend']) $(id).disabled = !on || (id === 'measure' && !!measuring);
   document.querySelectorAll('.cmd').forEach((b) => (b.disabled = !on));
   if (!on && measuring) measuring.abort();
+  if (typeof renderCooldown === 'function' && $('cooldown')) renderCooldown();
 }
 
 function log(dir, text) {
@@ -89,8 +90,34 @@ async function connect() {
   }
 }
 
+// The sensor can hang when a new measurement starts soon after the previous one (seen at ~1 min), so
+// measurements are spaced. The end time is kept across reloads: the sensor doesn't care about the page.
+const COOLDOWN_KEY = 'airsafe.lastMeasureEnd';
+const cooldownMs = () => Number($('cooldown').value) * 60_000;
+const cooldownLeft = () => Math.max(0, Number(localStorage.getItem(COOLDOWN_KEY) || 0) + cooldownMs() - Date.now());
+function renderCooldown() {
+  const left = cooldownLeft();
+  const btn = $('measure');
+  if (measuring) return;
+  if (left > 0) {
+    const s = Math.ceil(left / 1000);
+    btn.textContent = `Wait ${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+    btn.disabled = true;
+  } else {
+    btn.textContent = 'Measure now';
+    btn.disabled = !sensor.connected;
+  }
+}
+
 async function measure() {
   if (measuring) return;
+  const left = cooldownLeft();
+  if (left > 0) {
+    log('info', `Measurement skipped: pausing ${Math.ceil(left / 1000)} s more since the last one, to keep the sensor from hanging`);
+    return;
+  }
+  const last = Number(localStorage.getItem(COOLDOWN_KEY) || 0);
+  if (last) log('info', `Last measurement ended ${((Date.now() - last) / 60_000).toFixed(1)} min ago`);
   measuring = new AbortController();
   $('measure').disabled = true;
   $('cancel').hidden = false;
@@ -112,9 +139,10 @@ async function measure() {
     await new Promise((r) => setTimeout(r, 2500));
   } finally {
     measuring = null;
+    localStorage.setItem(COOLDOWN_KEY, String(Date.now()));
     $('progress').hidden = true;
     $('cancel').hidden = true;
-    $('measure').disabled = !sensor.connected;
+    renderCooldown();
   }
 }
 
@@ -313,6 +341,10 @@ function init() {
   $('cancel').onclick = () => measuring?.abort();
   $('auto').onchange = (e) => setAuto(e.target.checked);
   $('interval').onchange = () => $('auto').checked && setAuto(true);
+  $('cooldown').value = localStorage.getItem('airsafe.cooldown') || '2';
+  $('cooldown').onchange = (e) => { localStorage.setItem('airsafe.cooldown', e.target.value); renderCooldown(); };
+  setInterval(renderCooldown, 1000);
+  renderCooldown();
   $('chartKey').onchange = renderHistory;
   document.querySelectorAll('.cmd').forEach((b) => (b.onclick = () => runCmd(b.dataset.cmd)));
 
