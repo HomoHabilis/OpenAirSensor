@@ -3,7 +3,7 @@ import { SENSORS, band, WARMUP_MS, parseLive, salvageLive, readableRuns } from '
 import { addReading, allReadings, clearReadings, toCsv } from './store.js';
 import { renderChart } from './chart.js';
 
-const APP_VERSION = '0.18';
+const APP_VERSION = '0.20';
 const $ = (id) => document.getElementById(id);
 const sensor = new AirSafe();
 let history = [];
@@ -279,7 +279,7 @@ function wifiOff() {
   if (Date.now() - offArmed > 8000) {
     offArmed = Date.now();
     btn.textContent = 'Tap again to confirm';
-    wifiSay('Ready to switch Wi-Fi off (is_configured false, network cleared). You can set Wi-Fi up again with this form. Tap again within 8 s.', 'warn');
+    wifiSay('Ready to switch Wi-Fi off (is_configured false, network cleared). The sensor answers "WiFi Parameters Error" and beeps 3 times, but still saves it. You can set Wi-Fi up again with this form. Tap again within 8 s.', 'warn');
     setTimeout(() => { if (!wifiBusy && Date.now() - offArmed >= 8000) btn.textContent = 'Leave Wi-Fi mode'; }, 8100);
     return;
   }
@@ -293,7 +293,9 @@ function wifiOff() {
     });
     const code = r.json?.code ?? findAll(r, /"code":"([^"]*)"/g)[0] ?? '(no code)';
     log('info', `set_config reply: ${r.json ? JSON.stringify(r.json) : readableRuns(r.raw, sensor.encrypted).join(' … ')}`);
-    wifiSay(`Sensor replied: ${code}. Check with "Read current config": is_configured should now be false.`, code === 'Cfg Ok' ? 'ok' : 'warn');
+    const after = await sensor.send('get_config');
+    const conf = findAll(after, /"is_configured":(true|false)/g)[0];
+    wifiSay(`Sensor replied: ${code}. Its config now says is_configured: ${conf ?? 'not decoded'}${conf === 'false' ? ' (Wi-Fi mode is off)' : ''}.`, conf === 'false' ? 'ok' : 'warn');
   });
 }
 
