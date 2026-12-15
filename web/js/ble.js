@@ -160,7 +160,8 @@ export class AirSafe extends EventTarget {
   }
 
   async writeFrame(frame, readable) {
-    this.log('tx', readable);
+    // Never show the Wi-Fi password in the log (people paste logs into chats and issues).
+    this.log('tx', readable.replace(/("cl_key":")((?:[^"\\]|\\.)*)"/g, '$1•••"'));
     for (const part of chunk(frame)) {
       await this.cmd.writeValueWithResponse(part);
     }

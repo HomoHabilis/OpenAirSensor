@@ -3,7 +3,7 @@ import { SENSORS, band, WARMUP_MS, parseLive, salvageLive, readableRuns } from '
 import { addReading, allReadings, clearReadings, toCsv } from './store.js';
 import { renderChart } from './chart.js';
 
-const APP_VERSION = '0.14';
+const APP_VERSION = '0.15';
 const $ = (id) => document.getElementById(id);
 const sensor = new AirSafe();
 let history = [];
