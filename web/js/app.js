@@ -3,7 +3,7 @@ import { SENSORS, band, WARMUP_MS, parseLive, salvageLive, readableRuns } from '
 import { addReading, allReadings, clearReadings, toCsv } from './store.js';
 import { renderChart } from './chart.js';
 
-const APP_VERSION = '0.12';
+const APP_VERSION = '0.13';
 const $ = (id) => document.getElementById(id);
 const sensor = new AirSafe();
 let history = [];
@@ -140,7 +140,9 @@ async function setAuto(on) {
 
 async function runCmd(name) {
   try {
-    const r = await sensor.send(name);
+    const r = name === 'set_live_on' ? await sensor.setLive(true)
+      : name === 'set_live_off' ? await sensor.setLive(false)
+      : await sensor.send(name);
     if (name === 'get_live') {
       const live = parseLive(r.json) ?? salvageLive(r.raw, sensor.encrypted);
       log('info', live ? `get_live readings: ${JSON.stringify(live.values)}` : 'get_live: no readings (empty reply)');
