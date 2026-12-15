@@ -3,7 +3,7 @@ import { SENSORS, band, WARMUP_MS, parseLive, salvageLive, readableRuns } from '
 import { addReading, allReadings, clearReadings, toCsv } from './store.js';
 import { renderChart } from './chart.js';
 
-const APP_VERSION = '0.18';
+const APP_VERSION = '0.19';
 const $ = (id) => document.getElementById(id);
 const sensor = new AirSafe();
 let history = [];
@@ -20,7 +20,7 @@ function setStatus(state, name) {
   el.textContent = { connecting: 'Connecting…', connected: name ? `Connected · ${name}` : 'Connected', disconnected: 'Not connected' }[state] ?? state;
   const on = state === 'connected';
   $('connect').textContent = on ? 'Reconnect' : 'Connect';
-  for (const id of ['measure', 'auto', 'interval', 'lampSet', 'lampOff', 'lampStatus', 'disconnect', 'wifiScan', 'wifiSend', 'extraSend', 'wifiOff']) $(id).disabled = !on || (id === 'measure' && !!measuring);
+  for (const id of ['measure', 'auto', 'interval', 'lampSet', 'lampOff', 'lampStatus', 'disconnect', 'wifiScan', 'wifiSend', 'extraSend']) $(id).disabled = !on || (id === 'measure' && !!measuring);
   document.querySelectorAll('.cmd').forEach((b) => (b.disabled = !on));
   if (!on && measuring) measuring.abort();
   if (typeof renderCooldown === 'function' && $('cooldown')) renderCooldown();
@@ -207,13 +207,13 @@ async function wifiTask(btn, label, fn) {
   wifiBusy = true;
   const old = btn.textContent;
   btn.textContent = label;
-  $('wifiScan').disabled = $('wifiSend').disabled = $('extraSend').disabled = $('wifiOff').disabled = true;
+  $('wifiScan').disabled = $('wifiSend').disabled = $('extraSend').disabled = true;
   try { await fn(); } catch (e) { wifiSay(`Failed: ${e.message}`, 'error'); }
   finally {
     wifiBusy = false;
     btn.textContent = old;
     const on = sensor.connected;
-    $('wifiScan').disabled = $('wifiSend').disabled = $('extraSend').disabled = $('wifiOff').disabled = !on;
+    $('wifiScan').disabled = $('wifiSend').disabled = $('extraSend').disabled = !on;
   }
 }
 
@@ -266,34 +266,6 @@ function extraSend() {
     const code = r.json?.code ?? findAll(r, /"code":"([^"]*)"/g)[0] ?? '(no code)';
     log('info', `set_config reply: ${r.json ? JSON.stringify(r.json) : readableRuns(r.raw, sensor.encrypted).join(' … ')}`);
     wifiSay(`Sensor replied: ${code}`, code === 'Cfg Ok' ? 'ok' : 'warn');
-  });
-}
-
-// Back to Bluetooth-only: mark the sensor unconfigured and clear its network, keeping its ids and setting the clock.
-let offArmed = 0;
-function wifiOff() {
-  const deviceId = $('wifiDevice').value.trim();
-  const owner = $('wifiOwner').value.trim();
-  if (!deviceId || !owner) { wifiSay('Press "Read current config and networks" first to fill the device and owner ids.', 'error'); return; }
-  const btn = $('wifiOff');
-  if (Date.now() - offArmed > 8000) {
-    offArmed = Date.now();
-    btn.textContent = 'Tap again to confirm';
-    wifiSay('Ready to switch Wi-Fi off (is_configured false, network cleared). You can set Wi-Fi up again with this form. Tap again within 8 s.', 'warn');
-    setTimeout(() => { if (!wifiBusy && Date.now() - offArmed >= 8000) btn.textContent = 'Leave Wi-Fi mode'; }, 8100);
-    return;
-  }
-  offArmed = 0;
-  btn.textContent = 'Leave Wi-Fi mode';
-  return wifiTask(btn, 'Sending…', async () => {
-    wifiSay('Switching Wi-Fi mode off…');
-    const timestamp = new Date().toISOString().replace(/\.\d{3}Z$/, 'Z');
-    const r = await sensor.send('set_config', {
-      is_configured: false, language: 'it', timestamp, cl_ssid: '', cl_auth: '2', cl_key: '', cl_base_url: '', device_id: deviceId, owner,
-    });
-    const code = r.json?.code ?? findAll(r, /"code":"([^"]*)"/g)[0] ?? '(no code)';
-    log('info', `set_config reply: ${r.json ? JSON.stringify(r.json) : readableRuns(r.raw, sensor.encrypted).join(' … ')}`);
-    wifiSay(`Sensor replied: ${code}. Check with "Read current config": is_configured should now be false.`, code === 'Cfg Ok' ? 'ok' : 'warn');
   });
 }
 
@@ -363,7 +335,6 @@ function init() {
   $('wifiScan').onclick = wifiScan;
   $('wifiSend').onclick = wifiSend;
   $('extraSend').onclick = extraSend;
-  $('wifiOff').onclick = wifiOff;
   $('connect').onclick = connect;
   $('disconnect').onclick = () => sensor.disconnect();
   $('measure').onclick = measure;
