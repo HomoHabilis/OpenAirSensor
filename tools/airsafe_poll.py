@@ -111,6 +111,7 @@ class AirSafe:
         self.buf = ""
         self.reply: asyncio.Future | None = None
         self.encrypted = True
+        self.live_replies = 0
 
     def _log(self, arrow, text):
         if self.verbose:
@@ -186,7 +187,7 @@ class AirSafe:
         self._log("←", r["text"] + ("  [xor]" if self.encrypted else ""))
         return r
 
-    async def measure(self) -> tuple[str | None, dict[str, float]]:
+    async def measure(self, max_reads: int = MAX_READS) -> tuple[str | None, dict[str, float]]:
         r = await self.send("set_live", {"live": True})
         if (r["json"] or {}).get("code") not in (None, "Ok"):
             print(f"set_live replied {r['json']}", file=sys.stderr)
@@ -199,7 +200,7 @@ class AirSafe:
             # so ask again while readings are missing and merge what arrives intact.
             values: dict[str, float] = {}
             ts = None
-            for attempt in range(1, MAX_READS + 1):
+            for attempt in range(1, max_reads + 1):
                 try:
                     r = await self.send("get_live")
                 except Exception as e:  # noqa: BLE001
@@ -207,6 +208,8 @@ class AirSafe:
                         raise
                     print(f"Retry {attempt} failed ({e}); keeping earlier readings", file=sys.stderr)
                     break
+                self.live_replies += 1
+                print(f"{datetime.now():%H:%M:%S} get_live replies since start: {self.live_replies}", file=sys.stderr)
                 whole = parse_live(r["json"])
                 if whole:
                     got_ts, got = (r["json"] or {}).get("timestamp"), whole
@@ -254,6 +257,7 @@ async def main():
     ap.add_argument("--name", help="advertised name, e.g. ARYA_XXXXXXXXXXXX")
     ap.add_argument("--every", type=float, default=10, help="minutes between readings for poll (default 10)")
     ap.add_argument("--csv", help="append readings to this CSV file")
+    ap.add_argument("--reads", type=int, default=MAX_READS, help=f"get_live reads per measurement, 1 = no retries (default {MAX_READS})")
     ap.add_argument("--json", action="store_true", help="print readings as JSON lines")
     ap.add_argument("-v", "--verbose", action="store_true", help="print every frame")
     a = ap.parse_args()
@@ -282,7 +286,7 @@ async def main():
             try:
                 if not s.client.is_connected:
                     await s.connect(a.name)
-                ts, values = await s.measure()
+                ts, values = await s.measure(a.reads)
                 now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
                 if a.json:
                     print(json.dumps({"time": now, "device_time": ts, **values}), flush=True)
@@ -294,7 +298,7 @@ async def main():
             except Exception as e:  # noqa: BLE001
                 if a.action == "measure":
                     raise
-                print(f"Reading failed: {e}", file=sys.stderr)
+                print(f"{datetime.now():%H:%M:%S} Reading failed: {e} (replies so far: {s.live_replies})", file=sys.stderr)
             if a.action == "measure":
                 return
             await asyncio.sleep(max(0.0, a.every * 60 - WARMUP_S))
