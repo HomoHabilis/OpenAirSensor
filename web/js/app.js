@@ -3,7 +3,7 @@ import { SENSORS, band, WARMUP_MS, parseLive, salvageLive, readableRuns } from '
 import { addReading, allReadings, clearReadings, toCsv } from './store.js';
 import { renderChart } from './chart.js';
 
-const APP_VERSION = '0.21';
+const APP_VERSION = '0.22';
 const $ = (id) => document.getElementById(id);
 const sensor = new AirSafe();
 let history = [];
@@ -122,6 +122,10 @@ async function measure() {
   $('measure').disabled = true;
   $('cancel').hidden = false;
   $('progress').hidden = false;
+  // Android pauses the page (timers and Bluetooth events) when the screen locks,
+  // which stalls a reading for minutes. Keep the screen on while measuring.
+  let measureLock = null;
+  try { measureLock = await navigator.wakeLock?.request('screen'); } catch { /* optional */ }
   try {
     const live = await sensor.measure((left, attempt = 1) => {
       const pct = 100 * (1 - left / WARMUP_MS);
@@ -138,6 +142,7 @@ async function measure() {
     $('progressText').textContent = e.name === 'AbortError' ? 'Cancelled' : `Failed: ${e.message}`;
     await new Promise((r) => setTimeout(r, 2500));
   } finally {
+    measureLock?.release().catch(() => {});
     measuring = null;
     localStorage.setItem(COOLDOWN_KEY, String(Date.now()));
     $('progress').hidden = true;
@@ -147,6 +152,9 @@ async function measure() {
 }
 
 let wakeLock = null;
+document.addEventListener('visibilitychange', () => {
+  log('info', document.hidden ? 'App went to the background (phone may pause Bluetooth)' : 'App back in the foreground');
+});
 async function setAuto(on) {
   clearInterval(autoTimer);
   autoTimer = null;
