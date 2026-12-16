@@ -6,11 +6,13 @@ import {
 
 const REPLY_TIMEOUT_MS = 10_000;
 // get_live replies are long (hundreds of bytes in 20-byte notifications) and the sensor may take a while to build them.
-const SLOW_REPLY_MS = { get_live: 45_000, get_wifi: 30_000 };
+const SLOW_REPLY_MS = { get_live: 45_000, get_wifi: 30_000, get_config: 30_000, set_config: 45_000 };
 const MAX_READS = 4;
 const IDLE_MS = 3_000;
 // Every reading a real sensor sent in get_live (Dec 2026).
-const EXPECTED_KEYS = ['co2', 'temp2', 'hygro', 'atm', 'temp', 'hygro2', 'ch4', 'co', 'co2eq', 'voc', 'pm1', 'pm2_5', 'pm10', 'light', 'wifi', 'battery'];
+// Readings worth asking again for. Wi-Fi signal strength is left out: it is not an air reading, and on a sensor
+// in Wi-Fi mode the same bytes around it are lost on every retry.
+const EXPECTED_KEYS = ['co2', 'temp2', 'hygro', 'atm', 'temp', 'hygro2', 'ch4', 'co', 'co2eq', 'voc', 'pm1', 'pm2_5', 'pm10', 'light', 'battery'];
 const PLAIN_KEY = 'airsafe.plain';
 
 export class AirSafe extends EventTarget {
@@ -160,7 +162,8 @@ export class AirSafe extends EventTarget {
   }
 
   async writeFrame(frame, readable) {
-    this.log('tx', readable);
+    // Never show the Wi-Fi password in the log (people paste logs into chats and issues).
+    this.log('tx', readable.replace(/("cl_key":")((?:[^"\\]|\\.)*)"/g, '$1•••"'));
     for (const part of chunk(frame)) {
       await this.cmd.writeValueWithResponse(part);
     }
@@ -198,6 +201,11 @@ export class AirSafe extends EventTarget {
         raw = await attempt(false);
         if (isRejection(raw)) throw new Error(`Sensor rejected ${command}`);
       }
+      if (command === 'get_live') {
+        // Testing whether the sensor hangs after a fixed number of live replies per boot.
+        this.liveReplies = (this.liveReplies ?? 0) + 1;
+        this.log('info', `get_live replies since the app opened: ${this.liveReplies}`);
+      }
       return parseFrame(raw, this.encrypted);
     };
     const p = this.queue.then(run, run);
@@ -210,6 +218,14 @@ export class AirSafe extends EventTarget {
   lampStatus() { return this.send('status_lamp'); }
   setLamp(r, g, b, w) { return this.send('set_lamp', { lamp: `${r}-${g}-${b}-${w}` }); }
   setLive(on) { return this.send('set_live', { live: !!on }); }
+  /** Wi-Fi and upload settings, same fields and order as the vendor app (z7.k). */
+  setConfig({ ssid, key, baseUrl, deviceId, owner, language = 'it', extra = {} }) {
+    const timestamp = new Date().toISOString().replace(/\.\d{3}Z$/, 'Z');
+    return this.send('set_config', {
+      is_configured: true, language, timestamp, cl_ssid: ssid, cl_auth: '2', cl_key: key,
+      cl_base_url: baseUrl, device_id: deviceId, owner, ...extra,
+    });
+  }
   getLive() { return this.send('get_live'); }
 
   /**
@@ -217,7 +233,7 @@ export class AirSafe extends EventTarget {
    * @param {(msLeft:number)=>void} onTick progress callback
    * @param {AbortSignal} [signal]
    */
-  async measure(onTick = () => {}, signal) {
+  async measure(onTick = () => {}, signal, maxReads = MAX_READS) {
     const on = await this.setLive(true);
     if (on.json?.code && on.json.code !== 'Ok') this.log('info', `set_live replied ${on.json.code}`);
     const end = Date.now() + WARMUP_MS;
@@ -231,7 +247,7 @@ export class AirSafe extends EventTarget {
       // bytes, so ask again while readings are missing and merge what arrives intact.
       const values = {};
       let timestamp = null;
-      for (let attempt = 1; attempt <= MAX_READS; attempt++) {
+      for (let attempt = 1; attempt <= maxReads; attempt++) {
         if (signal?.aborted) throw new DOMException('Measurement cancelled', 'AbortError');
         onTick(0, attempt);
         let reply;
