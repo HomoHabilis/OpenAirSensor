@@ -201,6 +201,11 @@ export class AirSafe extends EventTarget {
         raw = await attempt(false);
         if (isRejection(raw)) throw new Error(`Sensor rejected ${command}`);
       }
+      if (command === 'get_live') {
+        // Testing whether the sensor hangs after a fixed number of live replies per boot.
+        this.liveReplies = (this.liveReplies ?? 0) + 1;
+        this.log('info', `get_live replies since the app opened: ${this.liveReplies}`);
+      }
       return parseFrame(raw, this.encrypted);
     };
     const p = this.queue.then(run, run);
@@ -228,7 +233,7 @@ export class AirSafe extends EventTarget {
    * @param {(msLeft:number)=>void} onTick progress callback
    * @param {AbortSignal} [signal]
    */
-  async measure(onTick = () => {}, signal) {
+  async measure(onTick = () => {}, signal, maxReads = MAX_READS) {
     const on = await this.setLive(true);
     if (on.json?.code && on.json.code !== 'Ok') this.log('info', `set_live replied ${on.json.code}`);
     const end = Date.now() + WARMUP_MS;
@@ -242,7 +247,7 @@ export class AirSafe extends EventTarget {
       // bytes, so ask again while readings are missing and merge what arrives intact.
       const values = {};
       let timestamp = null;
-      for (let attempt = 1; attempt <= MAX_READS; attempt++) {
+      for (let attempt = 1; attempt <= maxReads; attempt++) {
         if (signal?.aborted) throw new DOMException('Measurement cancelled', 'AbortError');
         onTick(0, attempt);
         let reply;

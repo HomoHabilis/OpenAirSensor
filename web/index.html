@@ -43,6 +43,14 @@
         <p id="progressText">Warming up sensors…</p>
       </div>
       <label class="auto">
+        Reads per measurement
+        <select id="maxReads">
+          <option value="1">1 (no retries)</option>
+          <option value="2">2</option>
+          <option value="4" selected>up to 4</option>
+        </select>
+      </label>
+      <label class="auto">
         Pause between measurements
         <select id="cooldown">
           <option value="0">none (0 min)</option>

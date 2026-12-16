@@ -3,7 +3,7 @@ import { SENSORS, band, WARMUP_MS, parseLive, salvageLive, readableRuns } from '
 import { addReading, allReadings, clearReadings, toCsv } from './store.js';
 import { renderChart } from './chart.js';
 
-const APP_VERSION = '0.22';
+const APP_VERSION = '0.23';
 const $ = (id) => document.getElementById(id);
 const sensor = new AirSafe();
 let history = [];
@@ -131,7 +131,7 @@ async function measure() {
       const pct = 100 * (1 - left / WARMUP_MS);
       $('progressFill').style.width = `${pct}%`;
       $('progressText').textContent = left > 0 ? `Warming up sensors… ${Math.ceil(left / 1000)} s` : attempt > 1 ? `Reading again for missing values (${attempt})…` : 'Reading… (about 15 s)';
-    }, measuring.signal);
+    }, measuring.signal, Number($('maxReads').value));
     const rec = { t: Date.now(), deviceTs: live.timestamp, values: live.values };
     await addReading(rec);
     history.push(rec);
@@ -381,6 +381,8 @@ function init() {
   $('auto').onchange = (e) => setAuto(e.target.checked);
   $('interval').onchange = () => $('auto').checked && setAuto(true);
   $('cooldown').value = localStorage.getItem('airsafe.cooldown') || '2';
+  $('maxReads').value = localStorage.getItem('airsafe.maxReads') || '4';
+  $('maxReads').onchange = (e) => localStorage.setItem('airsafe.maxReads', e.target.value);
   $('cooldown').onchange = (e) => { localStorage.setItem('airsafe.cooldown', e.target.value); renderCooldown(); };
   setInterval(renderCooldown, 1000);
   renderCooldown();

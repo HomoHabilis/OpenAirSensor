@@ -1,5 +1,5 @@
 // Offline cache for the app shell. Bump VERSION when files change.
-const VERSION = 'v23';
+const VERSION = 'v24';
 const SHELL = [
   './',
   'index.html',
