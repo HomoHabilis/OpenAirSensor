@@ -234,6 +234,34 @@ class AirSafe:
         return ts, values
 
 
+def uptime_s(device_ts: str | None) -> int | None:
+    """The sensor's clock restarts at 2000-01-01 on every power cycle, so its time is its uptime."""
+    if not device_ts or not device_ts.startswith("2000-01-01T"):
+        return None
+    h, m, sec = (int(x) for x in device_ts[11:19].split(":"))
+    return h * 3600 + m * 60 + sec
+
+
+def record_attempt(path, boot, started, ok, err, device_ts, replies):
+    up = uptime_s(device_ts)
+    if up is not None and boot["last_uptime"] is not None and up < boot["last_uptime"]:
+        boot["replies"] = boot["sessions"] = 0
+        print("Sensor rebooted (its clock went back); counters reset", file=sys.stderr)
+    if up is not None:
+        boot["last_uptime"] = up
+    boot["sessions"] += 1
+    boot["replies"] += replies
+    row = {
+        "time": started.strftime("%Y-%m-%d %H:%M:%S"), "ok": ok, "error": err, "device_time": device_ts,
+        "uptime_min": round(up / 60, 1) if up is not None else None,
+        "session_since_boot": boot["sessions"], "replies_this_session": replies, "replies_since_boot": boot["replies"],
+    }
+    with open(path, "a") as f:
+        f.write(json.dumps(row) + "\n")
+    print(f"{row['time']} {'OK' if ok else 'FAILED'}: session {boot['sessions']} since boot, "
+          f"{boot['replies']} get_live replies since boot", file=sys.stderr)
+
+
 def print_values(values: dict[str, float]):
     for key in list(SENSORS) + [k for k in values if k not in SENSORS]:
         if key in values:
@@ -258,6 +286,7 @@ async def main():
     ap.add_argument("--every", type=float, default=10, help="minutes between readings for poll (default 10)")
     ap.add_argument("--csv", help="append readings to this CSV file")
     ap.add_argument("--reads", type=int, default=MAX_READS, help=f"get_live reads per measurement, 1 = no retries (default {MAX_READS})")
+    ap.add_argument("--log", help="poll: append every attempt (ok or failed) as a JSON line, for reliability tests")
     ap.add_argument("--json", action="store_true", help="print readings as JSON lines")
     ap.add_argument("-v", "--verbose", action="store_true", help="print every frame")
     a = ap.parse_args()
@@ -282,11 +311,16 @@ async def main():
                 print(f"{cmd}: {json.dumps(r['json'], indent=2)}")
             print(f"Encryption: {'XOR' if s.encrypted else 'plain text'}")
             return
+        boot = {"last_uptime": None, "replies": 0, "sessions": 0}
         while True:
+            replies_before = s.live_replies
+            started = datetime.now()
+            ok, err, ts = False, None, None
             try:
-                if not s.client.is_connected:
+                if not s.client or not s.client.is_connected:
                     await s.connect(a.name)
                 ts, values = await s.measure(a.reads)
+                ok = True
                 now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
                 if a.json:
                     print(json.dumps({"time": now, "device_time": ts, **values}), flush=True)
@@ -298,9 +332,18 @@ async def main():
             except Exception as e:  # noqa: BLE001
                 if a.action == "measure":
                     raise
-                print(f"{datetime.now():%H:%M:%S} Reading failed: {e} (replies so far: {s.live_replies})", file=sys.stderr)
+                err = str(e) or type(e).__name__
+                print(f"{datetime.now():%H:%M:%S} Reading failed: {err} (replies so far: {s.live_replies})", file=sys.stderr)
             if a.action == "measure":
                 return
+            if a.log:
+                record_attempt(a.log, boot, started, ok, err, ts, s.live_replies - replies_before)
+                if not ok:
+                    # A stuck sensor stays stuck until power-cycled; drop the link so the next try starts clean.
+                    try:
+                        await s.close()
+                    except Exception:  # noqa: BLE001
+                        pass
             await asyncio.sleep(max(0.0, a.every * 60 - WARMUP_S))
     finally:
         await s.close()
