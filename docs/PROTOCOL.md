@@ -100,3 +100,4 @@ The app's on-demand screen (`j7.n`, "PunctualFragment"):
 ## Alarm levels used by the app
 
 The app colours readings with these thresholds: CO 10 / 29 ppm, CH₄ 500 / 8000 ppm, CO₂ 1500 / 1858 ppm, VOC 313 / 3130 ppb, PM10 250 / 500 µg/m³.
+- `set_config` with `is_configured:false` and an empty SSID replies `WiFi Parameters Error` but takes effect: `get_config` then shows `false`. It does not survive a power cycle. At the next boot the sensor reports `is_configured:true` again and resumes uploads to the previously stored server.
