@@ -35,19 +35,24 @@
         <h2 id="headline">Connect your AirSafe, then take a reading</h2>
       </div>
       <div class="actions">
-        <button id="measure" class="btn primary" disabled>Measure now</button>
+        <button id="restartMeasure" class="btn primary" disabled>Restart and measure</button>
+        <button id="measure" class="btn ghost" disabled>Measure now</button>
         <button id="cancel" class="btn ghost" hidden>Cancel</button>
       </div>
       <div id="progress" class="progress" hidden>
         <div class="track"><div id="progressFill" class="fill"></div></div>
         <p id="progressText">Warming up sensors…</p>
       </div>
+      <p class="muted small">
+        The sensor hangs on a second measurement unless it restarts first. "Restart and measure" does both in about
+        2 minutes, with a beep for each. "Measure now" is only for the first measurement after switching the sensor on.
+      </p>
       <label class="auto">
         Reads per measurement
         <select id="maxReads">
-          <option value="1" selected>1 (no retries)</option>
+          <option value="1">1 (no retries)</option>
           <option value="2">2</option>
-          <option value="4">up to 4</option>
+          <option value="4" selected>up to 4</option>
         </select>
       </label>
       <label class="auto">

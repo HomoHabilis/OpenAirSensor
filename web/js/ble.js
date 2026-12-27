@@ -9,6 +9,12 @@ const REPLY_TIMEOUT_MS = 10_000;
 const SLOW_REPLY_MS = { get_live: 45_000, get_wifi: 30_000, get_config: 30_000, set_config: 45_000 };
 const MAX_READS = 4;
 const IDLE_MS = 3_000;
+// Any valid set_config makes the sensor restart. It ignores "volume", so this one changes no setting.
+const RESTART_CONFIG = { volume: 0 };
+const RESTART_DROP_MS = 40_000; // it drops the link about 6 s after "Cfg Ok"; Android can notice late
+const RESTART_SETTLE_MS = 35_000; // from the drop to the next measurement; the first tests that worked waited this long
+const RESTART_RECONNECT_MS = 120_000;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // Every reading a real sensor sent in get_live (Dec 2026).
 // Readings worth asking again for. Wi-Fi signal strength is left out: it is not an air reading, and on a sensor
 // in Wi-Fi mode the same bytes around it are lost on every retry.
@@ -227,6 +233,63 @@ export class AirSafe extends EventTarget {
     });
   }
   getLive() { return this.send('get_live'); }
+
+  /**
+   * Restart the sensor over Bluetooth and reconnect. It hangs on a second measurement without a restart in between.
+   * @param {(phase:'restarting'|'reconnecting'|'settling', msLeft?:number)=>void} onPhase
+   * @param {AbortSignal} [signal]
+   */
+  async restart(onPhase = () => {}, signal) {
+    const check = () => { if (signal?.aborted) throw new DOMException('Measurement cancelled', 'AbortError'); };
+    onPhase('restarting');
+    try {
+      const r = await this.send('set_config', RESTART_CONFIG);
+      const code = r.json?.code;
+      if (code && code !== 'Cfg Ok') throw new Error(`Sensor refused to restart: ${code}`);
+    } catch (e) {
+      if (e.message === 'No reply from sensor') throw new Error('Sensor did not answer the restart command; it may be stuck and need a power cycle');
+      // The link dropping before the reply arrives is the restart itself.
+      if (e.message !== 'Sensor disconnected') throw e;
+    }
+    const dropBy = Date.now() + RESTART_DROP_MS;
+    while (this.connected) {
+      check();
+      if (Date.now() > dropBy) throw new Error('Sensor did not restart');
+      await sleep(250);
+    }
+    const dropped = Date.now();
+    this.log('info', 'Sensor is restarting');
+    onPhase('reconnecting');
+    // Give it time to start before knocking; a connect attempt can block while it isn't advertising.
+    while (Date.now() < dropped + 10_000) { check(); await sleep(250); }
+    const giveUp = dropped + RESTART_RECONNECT_MS;
+    while (!this.connected || !this.cmd) {
+      check();
+      if (Date.now() > giveUp) throw new Error('Could not reconnect after the restart');
+      await this.connectOrStop(giveUp, signal);
+    }
+    while (Date.now() < dropped + RESTART_SETTLE_MS) {
+      check();
+      onPhase('settling', dropped + RESTART_SETTLE_MS - Date.now());
+      await sleep(250);
+    }
+  }
+
+  /** One connect attempt that a cancel or the deadline can interrupt. Failures are logged, not thrown. */
+  async connectOrStop(deadline, signal) {
+    const watch = setInterval(() => {
+      if (signal?.aborted || Date.now() > deadline) this.device.gatt.disconnect(); // makes a pending connect fail
+    }, 250);
+    try {
+      await this.connect();
+    } catch (e) {
+      this.log('info', `Reconnect failed: ${e.message}`);
+      if (!this.connected) this.status('disconnected');
+      await sleep(2_000);
+    } finally {
+      clearInterval(watch);
+    }
+  }
 
   /**
    * Spot measurement, as in the vendor app: live mode on, wait for the sensors, read, live mode off.

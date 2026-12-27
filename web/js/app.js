@@ -3,11 +3,12 @@ import { SENSORS, band, WARMUP_MS, parseLive, salvageLive, readableRuns } from '
 import { addReading, allReadings, clearReadings, toCsv } from './store.js';
 import { renderChart } from './chart.js';
 
-const APP_VERSION = '0.25';
+const APP_VERSION = '0.26';
 const $ = (id) => document.getElementById(id);
 const sensor = new AirSafe();
 let history = [];
 let measuring = null; // AbortController
+let restarting = false; // the sensor drops the link on purpose while it restarts
 let autoTimer = null;
 
 const BAND_TEXT = { good: 'Good', fair: 'Moderate', poor: 'High' };
@@ -21,8 +22,9 @@ function setStatus(state, name) {
   const on = state === 'connected';
   $('connect').textContent = on ? 'Reconnect' : 'Connect';
   for (const id of ['measure', 'auto', 'interval', 'lampSet', 'lampOff', 'lampStatus', 'disconnect', 'wifiScan', 'wifiSend', 'extraSend', 'wifiOff']) $(id).disabled = !on || (id === 'measure' && !!measuring);
+  $('restartMeasure').disabled = !on || !!measuring;
   document.querySelectorAll('.cmd').forEach((b) => (b.disabled = !on));
-  if (!on && measuring) measuring.abort();
+  if (!on && measuring && !restarting) measuring.abort();
   if (typeof renderCooldown === 'function' && $('cooldown')) renderCooldown();
 }
 
@@ -109,10 +111,17 @@ function renderCooldown() {
   }
 }
 
-async function measure() {
+const PHASE_TEXT = {
+  restarting: () => 'Restarting the sensor… (it beeps)',
+  reconnecting: () => 'Waiting for the sensor to come back…',
+  settling: (ms) => `Letting the sensor start up… ${Math.ceil(ms / 1000)} s`,
+};
+
+/** @param {boolean} restart restart the sensor first, which makes the pause between measurements unnecessary */
+async function measure(restart = false) {
   if (measuring) return;
   const left = cooldownLeft();
-  if (left > 0) {
+  if (left > 0 && !restart) {
     log('info', `Measurement skipped: pausing ${Math.ceil(left / 1000)} s more since the last one, to keep the sensor from hanging`);
     return;
   }
@@ -120,7 +129,7 @@ async function measure() {
   if (last) log('info', `Last measurement ended ${((Date.now() - last) / 60_000).toFixed(1)} min ago`);
   log('info', `Reads per measurement: ${$('maxReads').value}`);
   measuring = new AbortController();
-  $('measure').disabled = true;
+  $('measure').disabled = $('restartMeasure').disabled = true;
   $('cancel').hidden = false;
   $('progress').hidden = false;
   // Android pauses the page (timers and Bluetooth events) when the screen locks,
@@ -128,6 +137,15 @@ async function measure() {
   let measureLock = null;
   try { measureLock = await navigator.wakeLock?.request('screen'); } catch { /* optional */ }
   try {
+    if (restart) {
+      $('progressFill').style.width = '0%';
+      restarting = true;
+      try {
+        await sensor.restart((phase, ms) => { $('progressText').textContent = PHASE_TEXT[phase](ms); }, measuring.signal);
+      } finally {
+        restarting = false;
+      }
+    }
     const live = await sensor.measure((left, attempt = 1) => {
       const pct = 100 * (1 - left / WARMUP_MS);
       $('progressFill').style.width = `${pct}%`;
@@ -148,6 +166,7 @@ async function measure() {
     localStorage.setItem(COOLDOWN_KEY, String(Date.now()));
     $('progress').hidden = true;
     $('cancel').hidden = true;
+    $('restartMeasure').disabled = !sensor.connected;
     renderCooldown();
   }
 }
@@ -165,9 +184,9 @@ async function setAuto(on) {
       if (!sensor.connected) {
         try { await sensor.connect(); } catch (e) { log('info', `Reconnect failed: ${e.message}`); return; }
       }
-      measure();
+      measure(true);
     }, mins * 60_000);
-    measure();
+    measure(true);
     try { wakeLock = await navigator.wakeLock?.request('screen'); } catch { /* optional */ }
   } else {
     wakeLock?.release().catch(() => {});
@@ -377,13 +396,14 @@ function init() {
   $('wifiOff').onclick = wifiOff;
   $('connect').onclick = connect;
   $('disconnect').onclick = () => sensor.disconnect();
-  $('measure').onclick = measure;
+  $('measure').onclick = () => measure();
+  $('restartMeasure').onclick = () => measure(true);
   $('cancel').onclick = () => measuring?.abort();
   $('auto').onchange = (e) => setAuto(e.target.checked);
   $('interval').onchange = () => $('auto').checked && setAuto(true);
   $('cooldown').value = localStorage.getItem('airsafe.cooldown') || '2';
-  $('maxReads').value = localStorage.getItem('airsafe.maxReads') || '1';
-  $('maxReads').onchange = (e) => localStorage.setItem('airsafe.maxReads', e.target.value);
+  $('maxReads').value = localStorage.getItem('airsafe.reads') || '4';
+  $('maxReads').onchange = (e) => localStorage.setItem('airsafe.reads', e.target.value);
   $('cooldown').onchange = (e) => { localStorage.setItem('airsafe.cooldown', e.target.value); renderCooldown(); };
   setInterval(renderCooldown, 1000);
   renderCooldown();
