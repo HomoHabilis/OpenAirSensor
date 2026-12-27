@@ -39,7 +39,7 @@ pip install bleak
 python tools/airsafe_poll.py scan
 python tools/airsafe_poll.py info -v
 python tools/airsafe_poll.py measure -v
-python tools/airsafe_poll.py poll --every 10 --csv readings.csv
+python tools/airsafe_poll.py poll --every 10 --restart --csv readings.csv
 ```
 
 On macOS, the terminal app needs Bluetooth permission. Run `info -v` first: it shows whether the sensor wants XOR or plain-text frames and prints the raw replies.
