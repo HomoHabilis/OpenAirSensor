@@ -6,11 +6,19 @@ import {
 
 const REPLY_TIMEOUT_MS = 10_000;
 // get_live replies are long (hundreds of bytes in 20-byte notifications) and the sensor may take a while to build them.
-const SLOW_REPLY_MS = { get_live: 45_000, get_wifi: 30_000 };
+const SLOW_REPLY_MS = { get_live: 45_000, get_wifi: 30_000, get_config: 30_000, set_config: 45_000 };
 const MAX_READS = 4;
 const IDLE_MS = 3_000;
+// Any valid set_config makes the sensor restart. It ignores "volume", so this one changes no setting.
+const RESTART_CONFIG = { volume: 0 };
+const RESTART_DROP_MS = 40_000; // it drops the link about 6 s after "Cfg Ok"; Android can notice late
+const RESTART_SETTLE_MS = 35_000; // from the drop to the next measurement; the first tests that worked waited this long
+const RESTART_RECONNECT_MS = 120_000;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // Every reading a real sensor sent in get_live (Dec 2026).
-const EXPECTED_KEYS = ['co2', 'temp2', 'hygro', 'atm', 'temp', 'hygro2', 'ch4', 'co', 'co2eq', 'voc', 'pm1', 'pm2_5', 'pm10', 'light', 'wifi', 'battery'];
+// Readings worth asking again for. Wi-Fi signal strength is left out: it is not an air reading, and on a sensor
+// in Wi-Fi mode the same bytes around it are lost on every retry.
+const EXPECTED_KEYS = ['co2', 'temp2', 'hygro', 'atm', 'temp', 'hygro2', 'ch4', 'co', 'co2eq', 'voc', 'pm1', 'pm2_5', 'pm10', 'light', 'battery'];
 const PLAIN_KEY = 'airsafe.plain';
 
 export class AirSafe extends EventTarget {
@@ -160,7 +168,8 @@ export class AirSafe extends EventTarget {
   }
 
   async writeFrame(frame, readable) {
-    this.log('tx', readable);
+    // Never show the Wi-Fi password in the log (people paste logs into chats and issues).
+    this.log('tx', readable.replace(/("cl_key":")((?:[^"\\]|\\.)*)"/g, '$1•••"'));
     for (const part of chunk(frame)) {
       await this.cmd.writeValueWithResponse(part);
     }
@@ -198,6 +207,11 @@ export class AirSafe extends EventTarget {
         raw = await attempt(false);
         if (isRejection(raw)) throw new Error(`Sensor rejected ${command}`);
       }
+      if (command === 'get_live') {
+        // Testing whether the sensor hangs after a fixed number of live replies per boot.
+        this.liveReplies = (this.liveReplies ?? 0) + 1;
+        this.log('info', `get_live replies since the app opened: ${this.liveReplies}`);
+      }
       return parseFrame(raw, this.encrypted);
     };
     const p = this.queue.then(run, run);
@@ -210,14 +224,79 @@ export class AirSafe extends EventTarget {
   lampStatus() { return this.send('status_lamp'); }
   setLamp(r, g, b, w) { return this.send('set_lamp', { lamp: `${r}-${g}-${b}-${w}` }); }
   setLive(on) { return this.send('set_live', { live: !!on }); }
+  /** Wi-Fi and upload settings, same fields and order as the vendor app (z7.k). */
+  setConfig({ ssid, key, baseUrl, deviceId, owner, language = 'it', extra = {} }) {
+    const timestamp = new Date().toISOString().replace(/\.\d{3}Z$/, 'Z');
+    return this.send('set_config', {
+      is_configured: true, language, timestamp, cl_ssid: ssid, cl_auth: '2', cl_key: key,
+      cl_base_url: baseUrl, device_id: deviceId, owner, ...extra,
+    });
+  }
   getLive() { return this.send('get_live'); }
+
+  /**
+   * Restart the sensor over Bluetooth and reconnect. It hangs on a second measurement without a restart in between.
+   * @param {(phase:'restarting'|'reconnecting'|'settling', msLeft?:number)=>void} onPhase
+   * @param {AbortSignal} [signal]
+   */
+  async restart(onPhase = () => {}, signal) {
+    const check = () => { if (signal?.aborted) throw new DOMException('Measurement cancelled', 'AbortError'); };
+    onPhase('restarting');
+    try {
+      const r = await this.send('set_config', RESTART_CONFIG);
+      const code = r.json?.code;
+      if (code && code !== 'Cfg Ok') throw new Error(`Sensor refused to restart: ${code}`);
+    } catch (e) {
+      if (e.message === 'No reply from sensor') throw new Error('Sensor did not answer the restart command; it may be stuck and need a power cycle');
+      // The link dropping before the reply arrives is the restart itself.
+      if (e.message !== 'Sensor disconnected') throw e;
+    }
+    const dropBy = Date.now() + RESTART_DROP_MS;
+    while (this.connected) {
+      check();
+      if (Date.now() > dropBy) throw new Error('Sensor did not restart');
+      await sleep(250);
+    }
+    const dropped = Date.now();
+    this.log('info', 'Sensor is restarting');
+    onPhase('reconnecting');
+    // Give it time to start before knocking; a connect attempt can block while it isn't advertising.
+    while (Date.now() < dropped + 10_000) { check(); await sleep(250); }
+    const giveUp = dropped + RESTART_RECONNECT_MS;
+    while (!this.connected || !this.cmd) {
+      check();
+      if (Date.now() > giveUp) throw new Error('Could not reconnect after the restart');
+      await this.connectOrStop(giveUp, signal);
+    }
+    while (Date.now() < dropped + RESTART_SETTLE_MS) {
+      check();
+      onPhase('settling', dropped + RESTART_SETTLE_MS - Date.now());
+      await sleep(250);
+    }
+  }
+
+  /** One connect attempt that a cancel or the deadline can interrupt. Failures are logged, not thrown. */
+  async connectOrStop(deadline, signal) {
+    const watch = setInterval(() => {
+      if (signal?.aborted || Date.now() > deadline) this.device.gatt.disconnect(); // makes a pending connect fail
+    }, 250);
+    try {
+      await this.connect();
+    } catch (e) {
+      this.log('info', `Reconnect failed: ${e.message}`);
+      if (!this.connected) this.status('disconnected');
+      await sleep(2_000);
+    } finally {
+      clearInterval(watch);
+    }
+  }
 
   /**
    * Spot measurement, as in the vendor app: live mode on, wait for the sensors, read, live mode off.
    * @param {(msLeft:number)=>void} onTick progress callback
    * @param {AbortSignal} [signal]
    */
-  async measure(onTick = () => {}, signal) {
+  async measure(onTick = () => {}, signal, maxReads = MAX_READS) {
     const on = await this.setLive(true);
     if (on.json?.code && on.json.code !== 'Ok') this.log('info', `set_live replied ${on.json.code}`);
     const end = Date.now() + WARMUP_MS;
@@ -231,7 +310,7 @@ export class AirSafe extends EventTarget {
       // bytes, so ask again while readings are missing and merge what arrives intact.
       const values = {};
       let timestamp = null;
-      for (let attempt = 1; attempt <= MAX_READS; attempt++) {
+      for (let attempt = 1; attempt <= maxReads; attempt++) {
         if (signal?.aborted) throw new DOMException('Measurement cancelled', 'AbortError');
         onTick(0, attempt);
         let reply;

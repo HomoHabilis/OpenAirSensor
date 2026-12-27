@@ -162,7 +162,9 @@ export function parseLive(json) {
  */
 export function salvageLive(raw, encrypted = true) {
   const mid = raw.slice(4, raw.length - 4);
-  const re = /\{"sensor":"([a-z0-9_]{1,16})","value":"?(-?\d+(?:\.\d+)?)"?\}/g;
+  // No leading "{" required: a lost byte just before a pair must not cost the reading. The closing "}"
+  // is required so a value cut short is never taken.
+  const re = /"sensor":"([a-z0-9_]{1,16})","value":"?(-?\d+(?:\.\d+)?)"?\}/g;
   const values = {};
   let timestamp = null;
   const shifts = encrypted ? [...Array(XOR_KEY.length).keys()] : [0];

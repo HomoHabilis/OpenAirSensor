@@ -14,6 +14,8 @@ Usage:
 On macOS the first run asks for Bluetooth permission for your terminal app.
 macOS hides BLE MAC addresses, so the script finds the sensor by name (ARYA_...).
 Use --name ARYA_XXXXXXXXXXXX to pick one sensor when several are in range.
+The sensor hangs on a second measurement unless it restarts first. With --restart, poll
+restarts it over Bluetooth after each reading (it beeps), so no power cycle is needed.
 Add -v to print every frame sent and received.
 """
 from __future__ import annotations
@@ -36,7 +38,10 @@ CHUNK = 20
 WARMUP_S = 60
 REPLY_TIMEOUT_S = 10
 MAX_READS = 4
-EXPECTED_KEYS = ["co2", "temp2", "hygro", "atm", "temp", "hygro2", "ch4", "co", "co2eq", "voc", "pm1", "pm2_5", "pm10", "light", "wifi", "battery"]
+# The sensor restarts to apply any valid set_config. It ignores "volume", so this changes no setting.
+RESTART_CONFIG = {"volume": 0}
+RESTART_WAIT_S = 30
+EXPECTED_KEYS = ["co2", "temp2", "hygro", "atm", "temp", "hygro2", "ch4", "co", "co2eq", "voc", "pm1", "pm2_5", "pm10", "light", "battery"]  # wifi RSSI not retried for
 SLOW_REPLY_S = {"get_live": 25, "get_wifi": 30}  # long replies take a while
 REJECTIONS = (
     'STX||00040|{"status":false,"code":"Invalid Packet"}|XTS',
@@ -90,7 +95,7 @@ def salvage_live(raw: str, encrypted: bool):
     import re
 
     mid = raw[4:-4]
-    pat = re.compile(r'\{"sensor":"([a-z0-9_]{1,16})","value":"?(-?\d+(?:\.\d+)?)"?\}')
+    pat = re.compile(r'"sensor":"([a-z0-9_]{1,16})","value":"?(-?\d+(?:\.\d+)?)"?\}')
     values: dict[str, float] = {}
     ts = None
     for shift in range(len(XOR_KEY)) if encrypted else [0]:
@@ -111,6 +116,7 @@ class AirSafe:
         self.buf = ""
         self.reply: asyncio.Future | None = None
         self.encrypted = True
+        self.live_replies = 0
 
     def _log(self, arrow, text):
         if self.verbose:
@@ -186,7 +192,19 @@ class AirSafe:
         self._log("←", r["text"] + ("  [xor]" if self.encrypted else ""))
         return r
 
-    async def measure(self) -> tuple[str | None, dict[str, float]]:
+    async def restart(self):
+        """Make the sensor restart by itself: it drops the connection a few seconds after "Cfg Ok"."""
+        r = await self.send("set_config", RESTART_CONFIG)
+        code = (r["json"] or {}).get("code")
+        if code != "Cfg Ok":
+            raise RuntimeError(f"restart refused: {code or 'unreadable reply'}")
+        for _ in range(RESTART_WAIT_S):
+            if not self.client.is_connected:
+                return
+            await asyncio.sleep(1)
+        raise RuntimeError(f"sensor still connected {RESTART_WAIT_S} s after the restart command")
+
+    async def measure(self, max_reads: int = MAX_READS) -> tuple[str | None, dict[str, float]]:
         r = await self.send("set_live", {"live": True})
         if (r["json"] or {}).get("code") not in (None, "Ok"):
             print(f"set_live replied {r['json']}", file=sys.stderr)
@@ -199,7 +217,7 @@ class AirSafe:
             # so ask again while readings are missing and merge what arrives intact.
             values: dict[str, float] = {}
             ts = None
-            for attempt in range(1, MAX_READS + 1):
+            for attempt in range(1, max_reads + 1):
                 try:
                     r = await self.send("get_live")
                 except Exception as e:  # noqa: BLE001
@@ -207,6 +225,8 @@ class AirSafe:
                         raise
                     print(f"Retry {attempt} failed ({e}); keeping earlier readings", file=sys.stderr)
                     break
+                self.live_replies += 1
+                print(f"{datetime.now():%H:%M:%S} get_live replies since start: {self.live_replies}", file=sys.stderr)
                 whole = parse_live(r["json"])
                 if whole:
                     got_ts, got = (r["json"] or {}).get("timestamp"), whole
@@ -229,6 +249,35 @@ class AirSafe:
         if not values:
             raise RuntimeError("no readings in reply")
         return ts, values
+
+
+def uptime_s(device_ts: str | None) -> int | None:
+    """The sensor's clock restarts at 2000-01-01 on every power cycle, so its time is its uptime."""
+    if not device_ts or not device_ts.startswith("2000-01-01T"):
+        return None
+    h, m, sec = (int(x) for x in device_ts[11:19].split(":"))
+    return h * 3600 + m * 60 + sec
+
+
+def record_attempt(path, boot, started, ok, err, device_ts, replies, restart=None):
+    up = uptime_s(device_ts)
+    if up is not None and boot["last_uptime"] is not None and up < boot["last_uptime"]:
+        boot["replies"] = boot["sessions"] = 0
+        print("Sensor rebooted (its clock went back); counters reset", file=sys.stderr)
+    if up is not None:
+        boot["last_uptime"] = up
+    boot["sessions"] += 1
+    boot["replies"] += replies
+    row = {
+        "time": started.strftime("%Y-%m-%d %H:%M:%S"), "ok": ok, "error": err, "device_time": device_ts,
+        "uptime_min": round(up / 60, 1) if up is not None else None,
+        "session_since_boot": boot["sessions"], "replies_this_session": replies, "replies_since_boot": boot["replies"],
+        "restart": restart,
+    }
+    with open(path, "a") as f:
+        f.write(json.dumps(row) + "\n")
+    print(f"{row['time']} {'OK' if ok else 'FAILED'}: session {boot['sessions']} since boot, "
+          f"{boot['replies']} get_live replies since boot", file=sys.stderr)
 
 
 def print_values(values: dict[str, float]):
@@ -254,6 +303,9 @@ async def main():
     ap.add_argument("--name", help="advertised name, e.g. ARYA_XXXXXXXXXXXX")
     ap.add_argument("--every", type=float, default=10, help="minutes between readings for poll (default 10)")
     ap.add_argument("--csv", help="append readings to this CSV file")
+    ap.add_argument("--reads", type=int, default=MAX_READS, help=f"get_live reads per measurement, 1 = no retries (default {MAX_READS})")
+    ap.add_argument("--log", help="poll: append every attempt (ok or failed) as a JSON line, for reliability tests")
+    ap.add_argument("--restart", action="store_true", help="poll: restart the sensor over Bluetooth after each attempt")
     ap.add_argument("--json", action="store_true", help="print readings as JSON lines")
     ap.add_argument("-v", "--verbose", action="store_true", help="print every frame")
     a = ap.parse_args()
@@ -278,11 +330,16 @@ async def main():
                 print(f"{cmd}: {json.dumps(r['json'], indent=2)}")
             print(f"Encryption: {'XOR' if s.encrypted else 'plain text'}")
             return
+        boot = {"last_uptime": None, "replies": 0, "sessions": 0}
         while True:
+            replies_before = s.live_replies
+            started = datetime.now()
+            ok, err, ts = False, None, None
             try:
-                if not s.client.is_connected:
+                if not s.client or not s.client.is_connected:
                     await s.connect(a.name)
-                ts, values = await s.measure()
+                ts, values = await s.measure(a.reads)
+                ok = True
                 now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
                 if a.json:
                     print(json.dumps({"time": now, "device_time": ts, **values}), flush=True)
@@ -291,13 +348,32 @@ async def main():
                     print_values(values)
                 if a.csv:
                     append_csv(a.csv, ts, values)
-            except Exception as e:  # noqa: BLE001
+            except (Exception, SystemExit) as e:  # connect() exits when no sensor is found; keep polling
                 if a.action == "measure":
                     raise
-                print(f"Reading failed: {e}", file=sys.stderr)
+                err = str(e) or type(e).__name__
+                print(f"{datetime.now():%H:%M:%S} Reading failed: {err} (replies so far: {s.live_replies})", file=sys.stderr)
             if a.action == "measure":
                 return
-            await asyncio.sleep(max(0.0, a.every * 60 - WARMUP_S))
+            restart = None
+            if a.restart:
+                # Also after a failure, to learn whether a restart can free a stuck sensor.
+                try:
+                    await s.restart()
+                    restart = "ok"
+                except Exception as e:  # noqa: BLE001
+                    restart = str(e) or type(e).__name__
+                print(f"{datetime.now():%H:%M:%S} Sensor restart: {restart}", file=sys.stderr)
+            if a.log:
+                record_attempt(a.log, boot, started, ok, err, ts, s.live_replies - replies_before, restart)
+            if a.restart or (a.log and not ok):
+                # Drop the link so the next try starts clean.
+                try:
+                    await s.close()
+                except Exception:  # noqa: BLE001
+                    pass
+            elapsed = (datetime.now() - started).total_seconds()
+            await asyncio.sleep(max(0.0, a.every * 60 - elapsed))
     finally:
         await s.close()
 

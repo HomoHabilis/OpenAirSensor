@@ -103,6 +103,21 @@ test('salvageLive recovers readings around bytes lost in transit', async () => {
   assert.equal(s.timestamp, '2000-01-01T00:03:26Z');
 });
 
+test('salvageLive keeps a reading whose opening brace was lost (seen on a real sensor)', async () => {
+  const { salvageLive } = await import('../web/js/protocol.js');
+  const body = '{"timestamp":"2026-12-15T20:00:04Z","measures":[{"sensor":"light","value":0},{"sensor":"wifi","value":8},'
+    + '{"sensor":"battery","value":4.17},{"sensor":"led_punctual","value":0}],"alarms":[]}';
+  const plain = `get_live|${body.length}|${body}`;
+  // Lose 5 bytes from inside the "wifi" pair through the "{" of "battery": the stream shifts and that brace is gone.
+  const cut = plain.indexOf('"wifi"') + 3;
+  const enc = xor(plain);
+  const damaged = 'STX|' + enc.slice(0, cut) + enc.slice(plain.indexOf('{"sensor":"battery"') + 1) + '|XTS';
+  const s = salvageLive(damaged, true);
+  assert.equal(s.values.battery, 4.17);
+  assert.equal(s.values.light, 0);
+  assert.equal(s.values.wifi, undefined);
+});
+
 test('parseLive accepts numeric values', () => {
   assert.deepEqual(parseLive({ measures: [{ sensor: 'pm2_5', value: 3 }] }).values, { pm2_5: 3 });
 });
